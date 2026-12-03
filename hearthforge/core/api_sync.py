@@ -1,0 +1,238 @@
+"""Téléchargement du catalogue français et des illustrations 512 px."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from contextlib import suppress
+from datetime import datetime
+from tempfile import NamedTemporaryFile
+from pathlib import Path
+from typing import TextIO
+
+import httpx
+from PySide6.QtCore import QObject, Signal
+
+from hearthforge.core.database import ART_DIR, DATA_DIR, Database, art_file, ensure_dirs
+
+JSON_URL = "https://api.hearthstonejson.com/v1/latest/frFR/cards.collectible.json"
+IMAGE_URL = "https://art.hearthstonejson.com/v1/render/latest/frFR/512x/{card_id}.png"
+MAX_PARALLEL_RENDERS = 15
+_PLAYABLE = {"MINION", "SPELL", "WEAPON", "HERO"}
+
+
+def format_size(num_bytes: int) -> str:
+    if num_bytes < 1024:
+        return f"{num_bytes} o"
+    if num_bytes < 1024 * 1024:
+        return f"{num_bytes / 1024:.0f} Ko"
+    if num_bytes < 1024 * 1024 * 1024:
+        return f"{num_bytes / (1024 * 1024):.1f} Mo"
+    return f"{num_bytes / (1024 * 1024 * 1024):.2f} Go"
+
+
+def art_storage_bytes() -> int:
+    if not ART_DIR.exists():
+        return 0
+    return sum(path.stat().st_size for path in ART_DIR.glob("*.png"))
+
+
+def _row_from_api(raw: dict) -> dict | None:
+    card_type = raw.get("type")
+    if card_type not in _PLAYABLE:
+        return None
+    card_id = raw.get("id")
+    name = raw.get("name")
+    if not isinstance(card_id, str) or not re.fullmatch(r"[A-Za-z0-9_]+", card_id) or not name:
+        return None
+    health = raw.get("health")
+    if health is None and card_type == "WEAPON":
+        health = raw.get("durability")
+    mechanics = raw.get("mechanics") or []
+    classes = raw.get("classes") or []
+
+    return {
+        "id": card_id,
+        "name": name,
+        "card_class": raw.get("cardClass") or "NEUTRAL",
+        "cost": int(raw.get("cost") or 0),
+        "attack": raw.get("attack"),
+        "health": health,
+        "type": card_type,
+        "rarity": raw.get("rarity") or "FREE",
+        "text": raw.get("text") or "",
+        "mechanics": json.dumps(list(mechanics), ensure_ascii=False),
+        "card_set": raw.get("set") or "",
+        "classes": json.dumps(list(classes), ensure_ascii=False),
+    }
+
+
+class CardSync(QObject):
+    """Synchronise la base et le cache d'images sans bloquer Qt (boucle qasync)."""
+
+    log_line = Signal(str)
+    progress = Signal(int, str, str)
+    counts = Signal(str, int, int, str, int, int)
+    stats = Signal(int, str, str, str)
+    finished = Signal()
+    failed = Signal(str)
+
+    def __init__(self, database: Database) -> None:
+        super().__init__()
+        self.db = database
+        self._task: asyncio.Task | None = None
+
+    @property
+    def running(self) -> bool:
+        return self._task is not None and not self._task.done()
+
+    def start(self) -> None:
+        if not self.running:
+            self._task = asyncio.create_task(self._run())
+
+    async def stop(self) -> None:
+        if self.running:
+            self._task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._task
+
+    def emit_stats(self, version: str | None = None) -> None:
+        stored_version = version or self.db.get_setting("patch_version", "—")
+        last = self.db.get_setting("last_sync", "Jamais")
+        self.stats.emit(
+            self.db.card_count(),
+            format_size(art_storage_bytes()),
+            stored_version,
+            last,
+        )
+
+    async def _run(self) -> None:
+        self.progress.emit(0, "cards.collectible.json", "Téléchargement")
+        self.counts.emit("cards.collectible.json", 0, 1, "Rendus 512x", 0, 0)
+        try:
+            ensure_dirs()
+            with (DATA_DIR / "sync.log").open("a", encoding="utf-8") as journal:
+                async with httpx.AsyncClient(
+                    timeout=httpx.Timeout(30.0, connect=10.0),
+                    follow_redirects=True,
+                    headers={"User-Agent": "HearthForge/1.0"},
+                ) as client:
+                    unavailable, failed = await self._download(client, journal)
+            self.emit_stats()
+            details = []
+            if unavailable:
+                details.append(f"{unavailable} rendu(s) indisponible(s) sur HearthstoneJSON (404)")
+            if failed:
+                details.append(f"{failed} rendu(s) à réessayer")
+            if details:
+                self.progress.emit(100, "Terminé avec avertissements", " · ".join(details))
+            else:
+                self.progress.emit(100, "Terminé", "Catalogue et rendus à jour")
+        except Exception as exc:
+            self.failed.emit(str(exc))
+        else:
+            self.finished.emit()
+
+    async def _download(self, client: httpx.AsyncClient, journal: TextIO) -> tuple[int, int]:
+        try:
+            response = await client.get(JSON_URL)
+        except httpx.HTTPError:
+            self._log(journal, "ERR", httpx.URL(JSON_URL).path, 0)
+            raise
+        self._log(journal, str(response.status_code), response.url.path, len(response.content))
+        response.raise_for_status()
+        payload = response.json()
+        if not isinstance(payload, list):
+            raise ValueError("Format du catalogue inattendu.")
+        rows = [row for row in (_row_from_api(item) for item in payload) if row]
+        if not rows:
+            raise ValueError("Le catalogue ne contient aucune carte jouable.")
+        self.db.upsert_cards(rows)
+        self.db.set_setting("patch_version", _version_from_url(str(response.url)))
+        stamp = datetime.now().strftime("%d/%m/%Y %H:%M")
+        self.db.set_setting("last_sync", stamp)
+        self.emit_stats()
+
+        pending = []
+        for card_id in dict.fromkeys(row["id"] for row in rows):
+            path = art_file(card_id)
+            if not path.is_file() or path.stat().st_size == 0:
+                pending.append(card_id)
+
+        total = len(pending)
+        done = unavailable = failed = 0
+        self.counts.emit("cards.collectible.json", 1, 1, "Rendus 512x", 0, total)
+
+        async def fetch_one(card_id: str) -> None:
+            nonlocal done, unavailable, failed
+            url = IMAGE_URL.format(card_id=card_id)
+            relative_path = httpx.URL(url).path
+            size = 0
+            try:
+                image = await client.get(url)
+                status = str(image.status_code)
+                size = len(image.content)
+                if image.status_code == 200 and image.content.startswith(b"\x89PNG\r\n\x1a\n"):
+                    _save_render(art_file(card_id), image.content)
+                elif image.status_code == 404:
+                    unavailable += 1
+                else:
+                    failed += 1
+                    if image.status_code == 200:
+                        status = "200 · PNG invalide"
+            except (httpx.HTTPError, OSError) as exc:
+                failed += 1
+                status = f"ERR · {type(exc).__name__}"
+
+            self._log(journal, status, relative_path, size)
+            done += 1
+            self.counts.emit("cards.collectible.json", 1, 1, "Rendus 512x", done, total)
+            self.progress.emit(int(done * 100 / total), "Rendus 512x", relative_path)
+
+        # qasync schedules each task through a Qt timer. Keep the task count
+        # bounded even when thousands of illustrations are missing.
+        remaining = iter(pending)
+
+        async def fetch_pending() -> None:
+            for card_id in remaining:
+                await fetch_one(card_id)
+
+        workers = [asyncio.create_task(fetch_pending()) for _ in range(min(total, MAX_PARALLEL_RENDERS))]
+        try:
+            await asyncio.gather(*workers)
+        finally:
+            for worker in workers:
+                if not worker.done():
+                    worker.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
+        return unavailable, failed
+
+    def _log(self, journal: TextIO, status: str, path: str, size: int) -> None:
+        clock = datetime.now().strftime("%H:%M:%S")
+        line = f"[{clock}] GET  {status}  {path}  {format_size(size)}"
+        try:
+            journal.write(line + "\n")
+            journal.flush()
+        except OSError:
+            self.log_line.emit(f"{line} · Écriture de sync.log impossible")
+        else:
+            self.log_line.emit(line)
+
+
+def _save_render(path: Path, content: bytes) -> None:
+    with NamedTemporaryFile(dir=path.parent, suffix=".part", delete=False) as output:
+        temporary = Path(output.name)
+    try:
+        temporary.write_bytes(content)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _version_from_url(url: str) -> str:
+    parts = url.rstrip("/").split("/")
+    for part in parts:
+        if part.isdigit():
+            return f"build {part}"
+    return "latest"

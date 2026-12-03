@@ -1,0 +1,274 @@
+"""SQLite local : cartes, decks, réglages et historique."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import datetime
+from pathlib import Path
+
+from hearthforge.core.models import Card, Deck, loads_list
+
+PACKAGE_ROOT = Path(__file__).resolve().parent.parent
+DATA_DIR = PACKAGE_ROOT / "data"
+ART_DIR = DATA_DIR / "cards_art"
+DB_PATH = DATA_DIR / "hearthforge.db"
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS cards (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    card_class TEXT,
+    cost INTEGER,
+    attack INTEGER,
+    health INTEGER,
+    type TEXT,
+    rarity TEXT,
+    text TEXT,
+    mechanics TEXT,
+    card_set TEXT,
+    classes TEXT
+);
+CREATE TABLE IF NOT EXISTS decks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    hero_class TEXT NOT NULL,
+    card_ids TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT
+);
+CREATE TABLE IF NOT EXISTS matches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    won INTEGER NOT NULL,
+    opponent TEXT,
+    hero_class TEXT,
+    played_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS recent_peers (
+    code TEXT PRIMARY KEY,
+    name TEXT,
+    seen_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_cards_class ON cards(card_class);
+CREATE INDEX IF NOT EXISTS idx_cards_cost ON cards(cost);
+"""
+
+
+def art_file(card_id: str) -> Path:
+    return ART_DIR / f"{card_id}.png"
+
+
+def ensure_dirs() -> None:
+    ART_DIR.mkdir(parents=True, exist_ok=True)
+
+
+class Database:
+    def __init__(self, path: Path | None = None) -> None:
+        ensure_dirs()
+        self.path = path or DB_PATH
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(self.path)
+        self._conn.row_factory = sqlite3.Row
+        self._conn.executescript(_SCHEMA)
+        self._conn.commit()
+
+    def close(self) -> None:
+        self._conn.close()
+
+    def upsert_cards(self, rows: list[dict]) -> None:
+        if not rows:
+            return
+        with self._conn:
+            self._conn.executemany(
+                """
+                INSERT INTO cards (
+                    id, name, card_class, cost, attack, health, type, rarity,
+                    text, mechanics, card_set, classes
+                ) VALUES (
+                    :id, :name, :card_class, :cost, :attack, :health, :type, :rarity,
+                    :text, :mechanics, :card_set, :classes
+                )
+                ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    card_class = excluded.card_class,
+                    cost = excluded.cost,
+                    attack = excluded.attack,
+                    health = excluded.health,
+                    type = excluded.type,
+                    rarity = excluded.rarity,
+                    text = excluded.text,
+                    mechanics = excluded.mechanics,
+                    card_set = excluded.card_set,
+                    classes = excluded.classes
+                """,
+                rows,
+            )
+
+    def card_count(self) -> int:
+        row = self._conn.execute("SELECT COUNT(*) AS n FROM cards").fetchone()
+        return int(row["n"])
+
+    def playable_count(self) -> int:
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS n FROM cards WHERE type IN ('MINION', 'SPELL', 'WEAPON')"
+        ).fetchone()
+        return int(row["n"])
+
+    def get_card(self, card_id: str) -> Card | None:
+        row = self._conn.execute("SELECT * FROM cards WHERE id = ?", (card_id,)).fetchone()
+        return _card_from_row(row) if row else None
+
+    def cards_by_ids(self, card_ids: list[str]) -> dict[str, Card]:
+        if not card_ids:
+            return {}
+        unique = list(dict.fromkeys(card_ids))
+        placeholders = ",".join("?" for _ in unique)
+        rows = self._conn.execute(
+            f"SELECT * FROM cards WHERE id IN ({placeholders})",
+            unique,
+        ).fetchall()
+        return {row["id"]: _card_from_row(row) for row in rows}
+
+    def all_cards(self) -> dict[str, Card]:
+        rows = self._conn.execute("SELECT * FROM cards").fetchall()
+        return {row["id"]: _card_from_row(row) for row in rows}
+
+    def search_cards(
+        self,
+        card_class: str | None = None,
+        cost: int | None = None,
+        rarities: list[str] | None = None,
+        query: str = "",
+    ) -> list[Card]:
+        clauses = ["type IN ('MINION', 'SPELL', 'WEAPON')"]
+        params: list[object] = []
+        if card_class:
+            clauses.append("card_class = ?")
+            params.append(card_class)
+        if cost is not None:
+            if cost >= 7:
+                clauses.append("cost >= 7")
+            else:
+                clauses.append("cost = ?")
+                params.append(cost)
+        if rarities:
+            marks = ",".join("?" for _ in rarities)
+            clauses.append(f"rarity IN ({marks})")
+            params.extend(rarities)
+        sql = f"SELECT * FROM cards WHERE {' AND '.join(clauses)} ORDER BY cost, name"
+        cards = [_card_from_row(row) for row in self._conn.execute(sql, params)]
+        needle = query.strip().casefold()
+        if not needle:
+            return cards
+        return [
+            card
+            for card in cards
+            if needle in card.name.casefold() or needle in card.text.casefold()
+        ]
+
+    def save_deck(self, name: str, hero_class: str, card_ids: list[str], deck_id: int | None = None) -> int:
+        payload = json.dumps(card_ids, ensure_ascii=False)
+        if deck_id:
+            self._conn.execute(
+                "UPDATE decks SET name = ?, hero_class = ?, card_ids = ? WHERE id = ?",
+                (name, hero_class, payload, deck_id),
+            )
+            self._conn.commit()
+            return deck_id
+        cursor = self._conn.execute(
+            "INSERT INTO decks (name, hero_class, card_ids) VALUES (?, ?, ?)",
+            (name, hero_class, payload),
+        )
+        self._conn.commit()
+        return int(cursor.lastrowid)
+
+    def delete_deck(self, deck_id: int) -> None:
+        self._conn.execute("DELETE FROM decks WHERE id = ?", (deck_id,))
+        self._conn.commit()
+
+    def list_decks(self) -> list[Deck]:
+        rows = self._conn.execute("SELECT * FROM decks ORDER BY id").fetchall()
+        return [
+            Deck(
+                id=int(row["id"]),
+                name=row["name"],
+                hero_class=row["hero_class"],
+                card_ids=loads_list(row["card_ids"]),
+            )
+            for row in rows
+        ]
+
+    def get_deck(self, deck_id: int) -> Deck | None:
+        row = self._conn.execute("SELECT * FROM decks WHERE id = ?", (deck_id,)).fetchone()
+        if not row:
+            return None
+        return Deck(
+            id=int(row["id"]),
+            name=row["name"],
+            hero_class=row["hero_class"],
+            card_ids=loads_list(row["card_ids"]),
+        )
+
+    def get_setting(self, key: str, default: str = "") -> str:
+        row = self._conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        if not row or row["value"] is None:
+            return default
+        return str(row["value"])
+
+    def set_setting(self, key: str, value: str) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO settings (key, value) VALUES (?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            """,
+            (key, value),
+        )
+        self._conn.commit()
+
+    def record_match(self, won: bool, opponent: str, hero_class: str) -> None:
+        self._conn.execute(
+            "INSERT INTO matches (won, opponent, hero_class, played_at) VALUES (?, ?, ?, ?)",
+            (1 if won else 0, opponent, hero_class, datetime.now().isoformat(timespec="minutes")),
+        )
+        self._conn.commit()
+
+    def match_stats(self) -> tuple[int, int]:
+        row = self._conn.execute("SELECT COUNT(*) AS n, COALESCE(SUM(won), 0) AS w FROM matches").fetchone()
+        return int(row["w"]), int(row["n"])
+
+    def remember_peer(self, code: str, name: str) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO recent_peers (code, name, seen_at) VALUES (?, ?, ?)
+            ON CONFLICT(code) DO UPDATE SET name = excluded.name, seen_at = excluded.seen_at
+            """,
+            (code, name, datetime.now().isoformat(timespec="minutes")),
+        )
+        self._conn.commit()
+
+    def recent_peers(self) -> list[dict]:
+        rows = self._conn.execute(
+            "SELECT code, name, seen_at FROM recent_peers ORDER BY seen_at DESC LIMIT 8"
+        ).fetchall()
+        return [{"code": row["code"], "name": row["name"], "seen_at": row["seen_at"]} for row in rows]
+
+
+def _card_from_row(row: sqlite3.Row) -> Card:
+    attack = row["attack"]
+    health = row["health"]
+    return Card(
+        id=row["id"],
+        name=row["name"],
+        card_class=row["card_class"] or "NEUTRAL",
+        cost=int(row["cost"] or 0),
+        attack=None if attack is None else int(attack),
+        health=None if health is None else int(health),
+        type=row["type"] or "MINION",
+        rarity=row["rarity"] or "COMMON",
+        text=row["text"] or "",
+        mechanics=loads_list(row["mechanics"]),
+        card_set=row["card_set"] or "",
+        classes=loads_list(row["classes"]),
+    )
