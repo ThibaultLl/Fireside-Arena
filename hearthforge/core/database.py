@@ -27,7 +27,10 @@ CREATE TABLE IF NOT EXISTS cards (
     text TEXT,
     mechanics TEXT,
     card_set TEXT,
-    classes TEXT
+    classes TEXT,
+    spell_school TEXT,
+    minion_types TEXT,
+    rune_cost TEXT
 );
 CREATE TABLE IF NOT EXISTS decks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -65,14 +68,24 @@ def ensure_dirs() -> None:
 
 
 class Database:
-    def __init__(self, path: Path | None = None) -> None:
-        ensure_dirs()
+    def __init__(self, path: Path | None = None, *, readonly: bool = False) -> None:
         self.path = path or DB_PATH
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(self.path)
+        if readonly:
+            self._conn = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True)
+        else:
+            ensure_dirs()
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self._conn = sqlite3.connect(self.path)
+            self._conn.executescript(_SCHEMA)
+            columns = {row[1] for row in self._conn.execute("PRAGMA table_info(cards)")}
+            if "spell_school" not in columns:
+                self._conn.execute("ALTER TABLE cards ADD COLUMN spell_school TEXT")
+            if "minion_types" not in columns:
+                self._conn.execute("ALTER TABLE cards ADD COLUMN minion_types TEXT")
+            if "rune_cost" not in columns:
+                self._conn.execute("ALTER TABLE cards ADD COLUMN rune_cost TEXT")
+            self._conn.commit()
         self._conn.row_factory = sqlite3.Row
-        self._conn.executescript(_SCHEMA)
-        self._conn.commit()
 
     def close(self) -> None:
         self._conn.close()
@@ -85,10 +98,10 @@ class Database:
                 """
                 INSERT INTO cards (
                     id, name, card_class, cost, attack, health, type, rarity,
-                    text, mechanics, card_set, classes
+                    text, mechanics, card_set, classes, spell_school, minion_types, rune_cost
                 ) VALUES (
                     :id, :name, :card_class, :cost, :attack, :health, :type, :rarity,
-                    :text, :mechanics, :card_set, :classes
+                    :text, :mechanics, :card_set, :classes, :spell_school, :minion_types, :rune_cost
                 )
                 ON CONFLICT(id) DO UPDATE SET
                     name = excluded.name,
@@ -101,9 +114,12 @@ class Database:
                     text = excluded.text,
                     mechanics = excluded.mechanics,
                     card_set = excluded.card_set,
-                    classes = excluded.classes
+                    classes = excluded.classes,
+                    spell_school = excluded.spell_school,
+                    minion_types = excluded.minion_types,
+                    rune_cost = coalesce(excluded.rune_cost, cards.rune_cost)
                 """,
-                rows,
+                ({"spell_school": None, "minion_types": None, "rune_cost": None, **row} for row in rows),
             )
 
     def card_count(self) -> int:
@@ -211,6 +227,17 @@ class Database:
             card_ids=loads_list(row["card_ids"]),
         )
 
+    def default_decks(self) -> dict[str, int]:
+        rows = self._conn.execute(
+            """
+            SELECT decks.hero_class, decks.id
+            FROM decks JOIN settings
+                ON settings.key = 'default_deck.' || decks.hero_class
+                AND settings.value = CAST(decks.id AS TEXT)
+            """
+        )
+        return {row["hero_class"]: row["id"] for row in rows}
+
     def get_setting(self, key: str, default: str = "") -> str:
         row = self._conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
         if not row or row["value"] is None:
@@ -271,4 +298,8 @@ def _card_from_row(row: sqlite3.Row) -> Card:
         mechanics=loads_list(row["mechanics"]),
         card_set=row["card_set"] or "",
         classes=loads_list(row["classes"]),
+        spell_school=row["spell_school"] if "spell_school" in row.keys() else None,
+        minion_types=(tuple(loads_list(row["minion_types"]))
+                      if "minion_types" in row.keys() and row["minion_types"] is not None else None),
+        rune_cost=json.loads(row["rune_cost"]) if "rune_cost" in row.keys() and row["rune_cost"] else None,
     )

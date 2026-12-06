@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 from hearthforge.core.card_effects import DUEL_RULES, PRESETS
 from hearthforge.core.database import Database
 from hearthforge.core.models import CLASS_NAMES, MAX_DECK, is_standard_set, max_copies
+from hearthforge.core.solo_decks import CATALOG_STARTER, CATALOG_STARTER_NAME
 from hearthforge.network.p2p_node import PeerNode, PlayerOffer, PlayerProfile
 from hearthforge.network.session_code import decode_session, encode_session
 from hearthforge.network.upnp import release_port, try_map_port
@@ -53,6 +54,8 @@ def _public_ip(value: str) -> str | None:
 
 class LobbyView(QWidget):
     session_changed = Signal(str, str)
+    solo_requested = Signal(object)
+    solo_available = Signal(bool)
 
     def __init__(self, database: Database) -> None:
         super().__init__()
@@ -62,6 +65,7 @@ class LobbyView(QWidget):
         self._mapped_port: int | None = None
         self._leaving = False
         self._phase = "offline"
+        self._solo = False
         self._peer_code = ""
 
         layout = QVBoxLayout(self)
@@ -71,6 +75,21 @@ class LobbyView(QWidget):
         self.profile = _label("", "section")
         layout.addWidget(self.profile)
         layout.addWidget(_label("Héberge une session ou rejoins un adversaire avec son code.", "hint"))
+
+        solo_panel = QFrame()
+        solo_panel.setObjectName("lobbyPanel")
+        solo_layout = QHBoxLayout(solo_panel)
+        solo_layout.setContentsMargins(16, 10, 16, 10)
+        solo_layout.addWidget(_label("En solo", "section"), 1)
+        self.solo_deck = QComboBox()
+        self.solo_deck.setAccessibleName("Deck pour jouer contre l’IA")
+        self.solo_deck.setPlaceholderText("Aucun deck enregistré")
+        solo_layout.addWidget(self.solo_deck)
+        self.solo_button = QPushButton("Jouer contre l’IA")
+        self.solo_button.setObjectName("primary")
+        self.solo_button.clicked.connect(lambda: self.request_solo(self.solo_deck.currentData()))
+        solo_layout.addWidget(self.solo_button)
+        layout.addWidget(solo_panel)
 
         panels = QHBoxLayout()
         panels.setSpacing(14)
@@ -149,6 +168,12 @@ class LobbyView(QWidget):
         wins, played = self.db.match_stats()
         ratio = f"{wins / played:.0%}" if played else "0 %"
         self.profile.setText(f"{name}   ·   {wins} victoire(s)   ·   {ratio}")
+        solo_selected = self.solo_deck.currentData()
+        self._fill_decks(self.solo_deck, presets=False, saved=True, default=None)
+        if self.db.card_count():
+            self.solo_deck.addItem(CATALOG_STARTER_NAME, CATALOG_STARTER)
+            if solo_selected == CATALOG_STARTER or self.solo_deck.count() == 1:
+                self.solo_deck.setCurrentIndex(self.solo_deck.count() - 1)
         self._refresh_host_decks()
         self._fill_decks(self.join_deck, presets=True, saved=True, default="BRUME")
         self._refresh_recent()
@@ -159,7 +184,7 @@ class LobbyView(QWidget):
         self._fill_decks(self.host_deck, presets=original, saved=not original, default="BRAISE")
         self._update_controls()
 
-    def _fill_decks(self, menu: QComboBox, *, presets: bool, saved: bool, default: str) -> None:
+    def _fill_decks(self, menu: QComboBox, *, presets: bool, saved: bool, default: str | None) -> None:
         selected = menu.currentData()
         menu.clear()
         if presets:
@@ -184,8 +209,26 @@ class LobbyView(QWidget):
         self.join_code.setText(item.data(Qt.ItemDataRole.UserRole))
         self.join_code.setFocus()
 
+    def request_solo(self, deck: int | str | None) -> None:
+        if self._phase != "offline" or self._operation is not None:
+            return
+        if self._solo or isinstance(deck, int) or deck == CATALOG_STARTER:
+            index = self.solo_deck.findData(deck)
+            if index >= 0:
+                self.solo_deck.setCurrentIndex(index)
+            self.solo_requested.emit(deck)
+
+    def set_solo_active(self, active: bool) -> None:
+        self._solo = active
+        self.solo_button.setText("Reprendre le duel" if active else "Jouer contre l’IA")
+        self._update_controls()
+
     def _update_controls(self) -> None:
-        available = self._phase == "offline" and self._operation is None
+        idle = self._phase == "offline" and self._operation is None
+        self.solo_button.setEnabled(idle and (self._solo or self.solo_deck.count() > 0))
+        self.solo_deck.setEnabled(idle and not self._solo)
+        available = idle and not self._solo
+        self.solo_available.emit(available)
         self.host_button.setEnabled(available and self.host_deck.count() > 0)
         self.join_button.setEnabled(available and self.join_deck.count() > 0)
         for widget in (self.host_deck, self.join_deck, self.rules, self.scope, self.join_code):
@@ -193,7 +236,7 @@ class LobbyView(QWidget):
         self.copy.setEnabled(bool(self.host_code.text()))
         self.leave_button.setEnabled(self._phase != "offline" and self._operation is None)
         if available and not self.host_deck.count():
-            self.status.setText("Enregistre un deck dans le constructeur pour jouer en ligne.")
+            self.status.setText("Enregistre un deck dans la Collection pour jouer en ligne.")
 
     def _on_status(self, phase: str, detail: str) -> None:
         self._phase = phase

@@ -21,8 +21,8 @@ QTabBar::tab:selected { background: #334155; color: #fbbf24; }
 QFrame#lobbyPanel { background: #1e293b; border: 1px solid #334155; border-radius: 12px; }
 QFrame#lobbyPanel QLabel { background: transparent; }
 QLabel#sessionCode { color: #fbbf24; font: bold 20px Consolas; }
-QWidget#duelHeader { background: #101a28; }
-QLabel#duelNotice { background: #101a28; color: #e8cf9d; font-weight: bold; }
+QWidget#duelHeader { background: #281c24; }
+QLabel#duelNotice { background: #281c24; color: #e8cf9d; font-weight: bold; }
 QPushButton#endTurn {
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #edbb5e, stop:1 #ad6d30);
     border: 2px solid #f1ce88; border-radius: 12px; color: #21180e; font: bold 16px Georgia;
@@ -30,4 +30,74 @@ QPushButton#endTurn {
 QPushButton#endTurn:hover { background: #f4cb78; }
 QPushButton#endTurn:disabled {
     background: #303638; border-color: #686153; color: #a7aaa5;
+}QToolTip {
+    color: #f8edda;
+    background: #192630;
+    border: 1px solid #d5ab73;
 }
+QFrame#deckPanel[dropActive="true"] { border-color: #e3b15b; }
+QFrame#deckPreview { background: #172332; border: 1px solid #405065; border-radius: 8px; }
+QFrame#deckPreview QWidget { background: #172332; }
+QLabel#previewName { font: bold 20px Georgia; color: #ffe0a2; }
+QLabel#previewRules { font-size: 15px; color: #f0eadc; }
+
+QWidget#collectionView { background: #241e1b; }
+#collectionView QWidget { background: transparent; }
+#collectionView QLabel#heading { color: #f4dfb5; font: bold 32px Georgia; }
+#collectionView QTabBar::tab {
+    background: #3a3028; color: #ead9ba; border: 1px solid #786248;
+    border-radius: 6px; padding: 7px 10px; margin-right: 3px;
+}
+#collectionView QTabBar::tab:selected {
+    background: #526963; color: #fff3d6; border-color: #d3b587;
+}
+QFrame#collectionBook {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #ebd6b1, stop:.48 #f5e6c6, stop:1 #ccb087);
+    border: 3px solid #a3845b; border-radius: 17px;
+}
+#collectionBook QLabel#collectionShelf {
+    color: #3a3225; font: bold 24px Georgia; padding: 5px;
+}
+#collectionBook QLabel#collectionPages {
+    color: #524631; font-weight: bold;
+}
+QScrollArea#collectionScroll { border: none; }
+#collectionBook QPushButton {
+    background: #dac69d; color: #352e25; border-color: #ab926a;
+    font-weight: bold; min-width: 22px;
+}
+#collectionBook QPushButton:hover { background: #f3e7cc; }
+#collectionBook QPushButton:disabled { background: #deccaa; color: #6f6250; }
+#collectionView QPushButton[manaFilter="true"] {
+    background: #233740; color: #d3ecf1; border-color: #4a6364;
+    border-radius: 8px; padding: 4px 7px; min-width: 20px;
+}
+#collectionView QPushButton[manaFilter="true"]:checked {
+    background: #d6bd8b; color: #262c27; border-color: #ecd7aa;
+}
+#collectionView QFrame#deckPanel {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #2f3c3a, stop:1 #1d2829);
+    border: 2px solid #887356; border-radius: 13px;
+}
+#collectionView QFrame#deckPanel[dropActive="true"] { border: 2px solid #e3b15b; }
+#collectionView QFrame#deckPanel QLabel#section { color: #f4dfb5; font: bold 25px Georgia; }
+#collectionView QListWidget#savedDecks {
+    background: #182527; border: 1px solid #6f6653; border-radius: 9px;
+    outline: none; padding: 3px;
+}
+#collectionView QListWidget#savedDecks::item {
+    background: #293738; color: #f3e3c9; border-radius: 8px; margin: 2px;
+}
+#collectionView QListWidget#savedDecks::item:hover, #collectionView QListWidget#savedDecks::item:selected {
+    background: #476662; border-color: #c1a577;
+}
+#collectionView QPushButton#primary {
+    background: #dec294; color: #26302c; border-color: #e8d2a7; padding: 8px;
+}
+#collectionView QPushButton#primary:disabled { background: #415051; color: #afbab5; border-color: #5b6864; }
+#collectionView QFrame#deckPreview { background: #233133; border-color: #637167; }
+QFrame#collectionClassPicker {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #5c4034, stop:.52 #3d3031, stop:1 #292629);
+    border: 3px solid #a3845b; border-radius: 17px;
+}
+#collectionClassSummary QLabel { color: #ecdcc1; padding: 8px; }

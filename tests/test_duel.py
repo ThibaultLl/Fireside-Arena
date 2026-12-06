@@ -104,3 +104,56 @@ class DuelEngineTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.act("strike", index=0, target=invalid)
             self.assertTrue(self.player.board[0].ready)
+
+    def test_targeted_power_costs_energy_and_only_works_once_per_turn(self):
+        self.player.crest = "BRAISE"
+        self.player.resolve = 16
+        self.rival.board = [Unit("keeper", 2, 1)]
+        with self.assertRaises(ValueError):
+            self.act("power", target="hero")
+        self.assertEqual(self.player.energy, 3)
+        self.act("power", target=0)
+        self.assertFalse(self.rival.board)
+        self.assertEqual((self.player.energy, self.player.resolve), (2, 17))
+        self.assertTrue(self.engine.visible_to(self.actor)["players"][self.actor]["power_used"])
+        self.rival.board = [Unit("runner", 2, 1)]
+        with self.assertRaises(ValueError):
+            self.act("power", target=0)
+        self.act("end")
+        self.engine.apply(1 - self.actor, {"kind": "end", "revision": self.engine.revision})
+        self.assertFalse(self.player.power_used)
+        self.act("power", target=0)
+
+    def test_ward_absorbs_damage_then_expires_on_its_owners_turn(self):
+        self.player.crest = "BRUME"
+        self.act("power")
+        self.assertEqual((self.player.energy, self.player.ward), (1, 2))
+        self.act("end")
+        other = 1 - self.actor
+        self.rival.board = [Unit("watcher", 1, 3, True)]
+        self.engine.apply(other, {"kind": "strike", "revision": self.engine.revision, "index": 0, "target": "hero"})
+        self.assertEqual((self.player.resolve, self.player.ward), (20, 1))
+        self.engine.apply(other, {"kind": "end", "revision": self.engine.revision})
+        self.assertEqual(self.player.ward, 0)
+        self.assertFalse(self.player.power_used)
+
+    def test_full_hand_discards_the_next_draw(self):
+        self.rival.hand = ["runner"] * 7
+        self.rival.deck = ["keeper"]
+        self.act("end")
+        self.assertFalse(self.rival.deck)
+        self.assertEqual(self.rival.hand, ["runner"] * 7)
+
+    def test_motion_records_public_targets_and_both_destroyed_units(self):
+        self.player.board = [Unit("runner", 2, 1, True)]
+        self.rival.board = [Unit("runner", 2, 1)]
+        self.act("strike", index=0, target=0)
+        motion = self.engine.visible_to(1 - self.actor)["motion"]
+        self.assertEqual((motion["actor"], motion["source"], motion["target"]), (self.actor, 0, 0))
+        self.assertEqual(motion["deaths"], [[1 - self.actor, 0], [self.actor, 0]])
+        self.assertEqual(self.engine.visible_to(self.actor)["motion"], motion)
+
+    def test_provocation_deployment_sends_sound_cue(self):
+        self.player.hand = ["keeper"]
+        self.act("play", index=0)
+        self.assertEqual(self.engine.visible_to(1 - self.actor)["motion"]["cue"], "provocation")

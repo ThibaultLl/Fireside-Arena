@@ -6,6 +6,7 @@ import asyncio
 import sys
 from pathlib import Path
 
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 from qasync import QEventLoop
 
@@ -23,6 +24,7 @@ async def run_app(app: QApplication) -> None:
     database = Database()
     try:
         window = MainWindow(database)
+        window.setWindowIcon(app.windowIcon())
         window.show()
         window.sync_view.start_automatically()
         try:
@@ -34,8 +36,13 @@ async def run_app(app: QApplication) -> None:
 
 
 def main() -> None:
+    if sys.platform == "win32":
+        from ctypes import windll
+
+        windll.shell32.SetCurrentProcessExplicitAppUserModelID("TaverneArcane.HearthForge")
     app = QApplication(sys.argv)
     app.setApplicationName("HearthForge")
+    app.setWindowIcon(QIcon(str(Path(__file__).with_name("ui") / "assets" / "hearthforge.ico")))
     with QEventLoop(app) as loop:
         asyncio.set_event_loop(loop)
         try:

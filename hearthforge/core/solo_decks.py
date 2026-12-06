@@ -1,0 +1,16 @@
+"""Listes solo constituées de cartes du catalogue synchronisé."""
+
+CATALOG_STARTER = "catalog_mage"
+CATALOG_STARTER_NAME = "Mage · Deck préconstruit"
+
+MAGE_DECK = (
+    "CORE_EX1_008", "CORE_ULD_723", "CORE_CS2_120", "CORE_CS2_142", "CORE_EX1_096",
+    "CORE_GVG_085", "CORE_CS2_023", "CORE_EX1_287", "CORE_MAW_006", "CORE_CS2_029",
+    "CORE_CS2_179", "CORE_CS2_182", "CORE_EX1_284", "CORE_CS2_032", "CORE_EX1_279",
+) * 2
+
+HUNTER_DECK = (
+    "CORE_EX1_008", "CORE_EX1_010", "CORE_ULD_723", "CORE_DS1_185", "CORE_CS2_120",
+    "CORE_GVG_085", "CORE_NEW1_023", "CS2_124", "CORE_ICC_419", "CORE_CS2_179",
+    "CORE_CS2_182", "CORE_EX1_028", "CORE_ICC_032", "CORE_DRG_079", "CS2_200",
+) * 2

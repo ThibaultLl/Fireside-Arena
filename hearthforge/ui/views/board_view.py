@@ -2,31 +2,38 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QRectF, QTimer, Qt, Signal
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen, QRadialGradient
+from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, QTimer, Qt, Signal, QVariantAnimation
+from PySide6.QtGui import QColor, QCursor, QFont, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QDialog, QGraphicsItem, QGraphicsScene, QHBoxLayout, QLabel,
-    QListWidget, QPushButton, QVBoxLayout, QWidget,
+    QListWidget, QMenu, QProgressBar, QPushButton, QVBoxLayout, QWidget,
 )
 
-from hearthforge.core.card_effects import CARDS
-from hearthforge.core.engine import BOARD_CAPACITY, HERO_TARGET, TURN_ENERGY, attack_targets
-from hearthforge.ui.widgets.battle_view import DRAG_SOURCE, BattleView, DropZone
+from hearthforge.core.card_effects import CARDS, CLASS_POWERS, POWERS
+from hearthforge.core.engine import BOARD_CAPACITY, DRAW, HERO_TARGET, OWN_HERO_TARGET, TURN_ENERGY, attack_targets
+from hearthforge.ui.widgets.battle_view import DRAG_SOURCE, TRADE_SOURCE, TRADE_TARGET, BattleView, DropZone
+from hearthforge.ui.widgets.combat_effects import CombatEffects, Sprite
 from hearthforge.ui.widgets.duel_pieces import (
-    GOLD, MUTED, TEAL, HandCard, UnitToken, card_back, disc, lettering, panel, portrait,
+    GOLD, MUTED, HandCard, PowerToken, UnitToken, card_back, disc, lettering, panel, portrait,
 )
 
-WIDTH, HEIGHT = 1100, 760
-CENTER = 552
-OWN_BOARD = QRectF(CENTER - 385, 379, 770, 124)
-ENEMY_HERO = QRectF(CENTER - 75, 58, 150, 100)
+from hearthforge.ui.widgets.table_backdrop import CENTER, HEIGHT, LOWER_FIELD, WIDTH, make_backdrop
+
+OWN_BOARD = LOWER_FIELD
+ENEMY_BOARD = LOWER_FIELD.translated(0, -161)
+ENEMY_Y, PLAYER_Y = 60, 512
+ENEMY_HERO = QRectF(CENTER - 75, ENEMY_Y - 2, 150, 100)
+OWN_HERO = QRectF(CENTER - 75, PLAYER_Y - 2, 150, 100)
+OWN_DECK = QRectF(1007, 414, 51, 65)
+TURN_SECONDS = 75
 
 
 class BoardSurface(QGraphicsItem):
     def __init__(self) -> None:
         super().__init__()
         self.state: dict | None = None
-        self.crests = ("BRAISE", "BRUME")
+        self.backdrop = make_backdrop()
+        self.hero_in_motion: bool | None = None
 
     def boundingRect(self) -> QRectF:
         return QRectF(0, 0, WIDTH, HEIGHT)
@@ -34,40 +41,19 @@ class BoardSurface(QGraphicsItem):
     def paint(self, painter, option, widget=None) -> None:
         painter.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
         painter.setClipRect(self.boundingRect())
-        felt = QRadialGradient(QPointF(CENTER, 340), 670)
-        felt.setColorAt(0, QColor("#294243"))
-        felt.setColorAt(.55, QColor("#172e35"))
-        felt.setColorAt(1, QColor("#101a28"))
-        painter.fillRect(self.boundingRect(), felt)
-        painter.fillRect(QRectF(0, 0, 75, HEIGHT), QColor("#111c26"))
-        painter.setPen(QPen(QColor("#544633"), 1))
-        painter.drawLine(75, 0, 75, HEIGHT)
-
-        table = QRectF(111, 168, 880, 351)
-        panel(painter, table, QColor("#192c33"), "#7b6140", 44, 2)
-        panel(painter, table.adjusted(9, 9, -9, -9), QColor("#243638"), "#534735", 37)
-        row_width = 770
-        for y in (190, 379):
-            panel(painter, QRectF(CENTER - row_width / 2, y, row_width, 124),
-                  QColor("#263a3a"), "#44514a", 26)
-        line = QLinearGradient(149, 342, 939, 342)
-        line.setColorAt(0, QColor("#3b3f37"))
-        line.setColorAt(.5, QColor("#dc9c52"))
-        line.setColorAt(1, QColor("#3b3f37"))
-        panel(painter, QRectF(149, 342, 790, 4), line, "#685237", 2)
-        disc(painter, CENTER, 344, "◆", "#4d3c24", GOLD, 23)
+        painter.drawPixmap(0, 0, self.backdrop)
         if self.state is None:
             return
 
         viewer = self.state["viewer"]
         own, remote = self.state["players"][viewer], self.state["players"][1 - viewer]
         self._opponent_hand(painter, remote["hand_count"])
-        self._player(painter, remote, self.crests[1], 60, opponent=True)
-        self._player(painter, own, self.crests[0], 512, opponent=False)
+        self._player(painter, remote, ENEMY_Y, opponent=True)
+        self._player(painter, own, PLAYER_Y, opponent=False)
         if not remote["board"]:
-            lettering(painter, QRectF(CENTER - 100, 229, 200, 38), "Plateau adverse", 14, MUTED)
+            lettering(painter, QRectF(CENTER - 100, 229, 200, 38), "Plateau adverse", 14, "#654b3e")
         if not own["board"]:
-            lettering(painter, QRectF(CENTER - 100, 426, 200, 38), "Ton plateau", 14, MUTED)
+            lettering(painter, QRectF(CENTER - 100, 426, 200, 38), "Ton plateau", 14, "#654b3e")
         lettering(painter, QRectF(967, 296, 120, 24), f"Tour {self.state['turn']}", 15, MUTED)
         if not own["hand"]:
             lettering(painter, QRectF(CENTER - 120, 671, 240, 33), "Main vide", 16, MUTED)
@@ -83,28 +69,59 @@ class BoardSurface(QGraphicsItem):
             painter.restore()
         lettering(painter, QRectF(CENTER + 153, 10, 95, 22), f"{count} en main", 13, MUTED)
 
-    @staticmethod
-    def _player(painter: QPainter, player: dict, crest: str, y: int, *, opponent: bool) -> None:
+    def _player(self, painter: QPainter, player: dict, y: int, *, opponent: bool) -> None:
         border = "#bc6771" if opponent else GOLD
-        portrait(painter, QRectF(CENTER - 44, y, 88, 85), crest, border, oval=True, width=3)
+        panel(painter, QRectF(CENTER - 78, y + 26, 248, 53), QColor("#3c303d"), "#bc8a59", 18, 3)
+        panel(painter, QRectF(CENTER - 68, y + 32, 229, 41), QColor("#2c273b"), "#6d5261", 15)
+        panel(painter, QRectF(CENTER - 55, y - 7, 110, 97), QColor("#302837"), "#d3a469", 18, 3)
+        if self.hero_in_motion is not opponent:
+            portrait(painter, QRectF(CENTER - 44, y, 88, 85), player.get("hero_card") or player["crest"],
+                     border, oval=True, width=3)
         panel(painter, QRectF(CENTER - 75, y + 71, 150, 25), QColor("#122029"), border, 9)
         lettering(painter, QRectF(CENTER - 70, y + 71, 140, 25), player["name"], 14, serif=True)
         disc(painter, CENTER + 48, y + 63, str(player["resolve"]), "#812f42", "#ec9a9d", 34)
 
-        deck = QRectF(1001, y + 4, 58, 76)
-        for offset in (6, 3, 0):
+        if player["ward"]:
+            disc(painter, CENTER - 48, y + 62, str(player["ward"]), "#285867", "#a9e3dc", 30)
+        if player.get("armor"):
+            disc(painter, CENTER - 48, y + 62, str(player["armor"]), "#364953", "#b3d2e0", 30)
+        if player.get("hero_frozen"):
+            lettering(painter, QRectF(CENTER - 40, y - 10, 80, 24), "Gelé", 14, "#b0e8ff")
+        if player.get("show_corpses", bool(player.get("corpses"))):
+            lettering(painter, QRectF(CENTER - 245, y + 65, 155, 23), f"{player['corpses']} cadavre(s)", 13, MUTED)
+        if player.get("resurrection_corpse_limit"):
+            lettering(painter, QRectF(CENTER + 90, y + 79, 159, 22), "Résurrection prête", 12, MUTED)
+        if player.get("hero_attack") or player.get("durability"):
+            weapon = QRectF(CENTER - 157, y + 23, 72, 43)
+            panel(painter, weapon, QColor("#302837"), "#bc8a59", 8)
+            disc(painter, weapon.left() + 19, weapon.center().y(), str(player["hero_attack"]), "#735023", GOLD, 26)
+            if player.get("durability"):
+                disc(painter, weapon.right() - 19, weapon.center().y(), str(player["durability"]), "#842b3c", "#e79a96", 26)
+
+        deck_y = 229 if opponent else 414
+        deck = QRectF(1007, deck_y, 51, 65) if opponent else OWN_DECK
+        for offset in (5, 2, 0):
             card_back(painter, deck.translated(offset, -offset))
-        panel(painter, QRectF(1009, y + 27, 42, 30), QColor("#18242b"), "#866645", 8)
-        lettering(painter, QRectF(1009, y + 27, 42, 30), str(player["remaining"]), 20, GOLD, serif=True)
-        lettering(painter, QRectF(993, y + 81, 77, 20), "Pioche", 12, MUTED)
-        for index in range(TURN_ENERGY):
+        plaque = QRectF(1013, deck_y + 20, 39, 27)
+        panel(painter, plaque, QColor("#18242b"), "#866645", 8)
+        lettering(painter, plaque, str(player["remaining"]), 19, GOLD, serif=True)
+        mana_limit = self.state.get("mana_cap", TURN_ENERGY)
+        columns = 10 if mana_limit > 10 else 5
+        spacing = 9 if columns == 10 else 18
+        for index in range(mana_limit):
             painter.save()
-            painter.translate(917 + index * 24, y + 41)
+            painter.translate(904 + index % columns * spacing, y + 30 + index // columns * 17)
             painter.rotate(45)
-            fill = "#288cc0" if index < player["energy"] else "#223842"
-            panel(painter, QRectF(-7, -7, 14, 14), QColor(fill), "#77b7d3", 3)
+            fill = "#35a9eb" if index < player["energy"] else "#223842"
+            border = "#77b7d3" if index < max(player.get("max_mana", 0), player["energy"]) else "#405764"
+            locked = player.get("overload_locked", 0)
+            if locked and player["max_mana"] - locked <= index < player["max_mana"]:
+                fill, border = "#683358", "#dc88bc"
+            crystal = 3.2 if columns == 10 else 5
+            panel(painter, QRectF(-crystal, -crystal, crystal * 2, crystal * 2), QColor(fill), border, 2)
             painter.restore()
-        lettering(painter, QRectF(900, y + 52, 83, 24), f"{player['energy']}/{TURN_ENERGY} énergie", 13, "#a9dcf5")
+        mana = f"{player['energy']}/{player['max_mana']} mana" if player.get("max_mana") else f"{player['energy']} énergie"
+        lettering(painter, QRectF(900, y + 52, 83, 24), mana, 13, "#a9dcf5")
 
 
 class BoardView(QWidget):
@@ -114,12 +131,20 @@ class BoardView(QWidget):
     def __init__(self, stylesheet: str) -> None:
         super().__init__()
         self.style = stylesheet
+        self.cards = CARDS
+        self.mulligan_choices: set[int] = set()
+        self.turn_clock = QElapsedTimer()
+        self.turn_timer = QTimer(self)
+        self.turn_timer.setInterval(250)
+        self.turn_timer.timeout.connect(self._tick_turn)
         self.state: dict | None = None
         self.pending = False
         self.pieces = []
         self.card_buttons: list[HandCard] = []
         self.unit_buttons: dict[int, UnitToken] = {}
         self.opponent_units = {}
+        self.unit_sprites = {}
+        self.effects = {}
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -132,6 +157,19 @@ class BoardView(QWidget):
         self.notice.setTextFormat(Qt.TextFormat.PlainText)
         self.notice.setObjectName("duelNotice")
         header.addWidget(self.notice, 1)
+        self.turn_remaining = QLabel()
+        self.turn_remaining.hide()
+        header.addWidget(self.turn_remaining)
+        self.turn_fuse = QProgressBar()
+        self.turn_fuse.setRange(0, 15_000)
+        self.turn_fuse.setTextVisible(False)
+        self.turn_fuse.setFixedSize(110, 7)
+        self.turn_fuse.setStyleSheet(
+            "QProgressBar { background: #312728; border: 0; border-radius: 3px; }"
+            "QProgressBar::chunk { background: #d98742; border-radius: 3px; }"
+        )
+        self.turn_fuse.hide()
+        header.addWidget(self.turn_fuse)
         leave_button = QPushButton("Quitter la session")
         leave_button.clicked.connect(self.leave.emit)
         header.addWidget(leave_button)
@@ -139,13 +177,14 @@ class BoardView(QWidget):
 
         self.scene = QGraphicsScene(self)
         self.scene.setSceneRect(0, 0, WIDTH, HEIGHT)
+        self.combat = CombatEffects(self.scene, self)
         self.surface = BoardSurface()
         self.scene.addItem(self.surface)
         self.end = QPushButton("Fin du tour")
         self.end.setStyleSheet(self.style)
         self.end.setObjectName("endTurn")
         self.end.setFixedSize(130, 48)
-        self.end.clicked.connect(lambda: self._submit("end"))
+        self.end.clicked.connect(self._confirm_turn)
         self.end_proxy = self.scene.addWidget(self.end)
         self.end_proxy.setPos(962, 325)
         self.end_proxy.setZValue(5)
@@ -156,35 +195,61 @@ class BoardView(QWidget):
         self.view.setAccessibleName("Plateau du duel de la Taverne")
         layout.addWidget(self.view, 1)
 
-    def set_crests(self, own: str, remote: str) -> None:
-        self.surface.crests = (own, remote)
-
     def reset(self, message: str = "En attente de l’état du duel…") -> None:
         self.state = None
         self.surface.state = None
         self.pending = False
         self.notice.setText(message)
+        self.turn_timer.stop()
+        self.turn_remaining.hide()
+        self.turn_fuse.hide()
+        self.mulligan_choices.clear()
         self.end_proxy.hide()
+        self.combat.clear()
+        self._clear_effects()
         self._clear_pieces()
         self.surface.update()
 
     def show_state(self, state: dict, error: str = "") -> None:
+        previous = self.state
+        advance = previous is not None and previous["revision"] < state["revision"]
+        consecutive = advance and state["revision"] == previous["revision"] + 1
+        self.combat.clear()
+        cue = self._capture_combat(state.get("motion")) if consecutive else None
         self.state = state
         self.surface.state = state
         self.pending = False
+        if self._local_turn() and state.get("max_health") == 30:
+            if previous is None or previous["turn"] != state["turn"]:
+                self.turn_clock.start()
+                self.turn_timer.start()
+        else:
+            self.turn_timer.stop()
+            self.turn_remaining.hide()
+            self.turn_fuse.hide()
         self.notice.setText(error or self._turn_text())
         self._render()
+        if cue is not None:
+            self._play_combat(*cue)
+        if advance:
+            for index, player in enumerate(state["players"]):
+                damage = previous["players"][index]["resolve"] - player["resolve"]
+                if damage > 0:
+                    y = PLAYER_Y if index == state["viewer"] else ENEMY_Y
+                    self._float_damage(damage, y)
 
     def show_error(self, message: str) -> None:
         self.pending = False
         self.notice.setText(message)
         if self.state is not None:
+            self.combat.clear()
             self._render()
 
     def _clear_pieces(self) -> None:
         self.view.cancel_drag()
         self.view.zones.clear()
         self.opponent_units.clear()
+        self.unit_sprites.clear()
         for proxy in self.pieces:
             proxy.hide()
             self.scene.removeItem(proxy)
@@ -196,20 +261,60 @@ class BoardView(QWidget):
     def _place(self, widget: QWidget, x: float, y: float, z: int = 1):
         proxy = self.scene.addWidget(widget)
         proxy.setPos(x, y)
+        proxy.setToolTip(widget.toolTip())
         proxy.setData(0, z)
         proxy.setZValue(z)
         self.pieces.append(proxy)
         return proxy
 
-    def _active(self) -> bool:
+    def _local_turn(self) -> bool:
         state = self.state
         return bool(
-            state and not self.pending and state["winner"] is None and state["active"] == state["viewer"]
+            state and not state.get("preparing")
+            and not state.get("yogg_controls_turn")
+            and state["winner"] is None and state["active"] == state["viewer"]
         )
+
+    def _active(self) -> bool:
+        return self._local_turn() and not self.pending and not self.state.get("choosing")
 
     def _turn_text(self) -> str:
         state = self.state
+        if state.get("mulligan"):
+            return "Sélectionne les cartes à remplacer, puis valide ta main."
+        if state.get("preparing"):
+            return "En attente du choix des cartes de départ."
+        if state.get("yogg_controls_turn") and state["winner"] is None:
+            return "Yogg-Saron joue le tour supplémentaire."
+        if self._local_turn() and state["players"][state["viewer"]].get("minions_only"):
+            return "Seuls les serviteurs peuvent être joués ce tour."
+        if state.get("choices"):
+            if state.get("holmes_investigating"):
+                return "Choisis secrètement une carte que l’adversaire pourrait jouer au prochain tour."
+            if state.get("augur_choosing"):
+                return "Choisis secrètement la carte que l’adversaire défaussera à la mort de l’Augure."
+            if state.get("adapting"):
+                return "Choisis une adaptation pour ton serviteur."
+            if state.get("hand_choice_action") == "give":
+                return "Choisis une des cartes piochées à donner à ton adversaire."
+            if state.get("hand_choice_action") == "shuffle":
+                return "Choisis une carte à remettre dans ton deck."
+            if state.get("hand_choice_action") == "coin":
+                return "Choisis une carte de ta main à transformer en La pièce."
+            if state.get("earth_roar_slots"):
+                if amount := state.get("steal_health_amount"):
+                    return f"Choisis un serviteur adverse à qui voler jusqu’à {amount} PV."
+                return "Rugissement terrestre · Choisis un autre serviteur adverse."
+            if state.get("choice_targets"):
+                return "Choisis une capacité de C’Thun."
+            if state.get("temporary_choice"):
+                return "Découverte · La carte choisie est temporaire."
+            if state.get("choice_discount"):
+                return f"Découverte · La carte choisie coûte {state['choice_discount']} mana de moins."
+            return "Découverte · Choisis une carte."
         winner = state["winner"]
+        if winner == DRAW:
+            return "Égalité."
         if winner is not None:
             return "Victoire !" if winner == state["viewer"] else "Défaite."
         turn = "À toi de jouer" if state["active"] == state["viewer"] else "Tour de l’adversaire"
@@ -225,49 +330,386 @@ class BoardView(QWidget):
             f"Adversaire : {remote['resolve']} endurance, {remote['energy']} énergie, "
             f"{remote['remaining']} en pioche, {remote['hand_count']} en main."
         )
-        self._render_units(remote["board"], 193, friendly=False)
-        self._render_units(own["board"], 386, friendly=True)
+        self._render_units(remote, 208, friendly=False)
+        self._render_units(own, 369, friendly=True)
+        self.power_button = None
+        if not self.state.get("preparing"):
+            self._render_power(remote, ENEMY_Y, local=False)
+            self.power_button = self._render_power(own, PLAYER_Y, local=True, enemy_count=len(remote["board"]))
+            self._render_hero_effects(remote, ENEMY_Y)
+            self._render_hero_effects(own, PLAYER_Y)
+            self._render_auras(remote, ENEMY_Y)
+            self._render_auras(own, PLAYER_Y)
+
+        if self._active():
+            hidden = {index for index, unit in enumerate(remote["board"])
+                      if unit.get("stealth") or unit.get("immune") or unit.get("dormant")}
+            silenced = {index for index, unit in enumerate(remote["board"])
+                        if unit.get("silenced") or unit.get("stolen_taunt")}
+            granted_taunt = {index for index, unit in enumerate(remote["board"]) if unit.get("granted_taunt")}
+            strike_zones = [
+                DropZone(target, ENEMY_HERO if target == HERO_TARGET
+                         else self.opponent_units[target].sceneBoundingRect())
+                for target in attack_targets((unit["card"] for unit in remote["board"]), self.cards,
+                                             hidden, silenced, granted_taunt, ignore_taunt=own.get("ignores_taunt", False))
+                if target != HERO_TARGET or not remote.get("hero_immune")
+            ]
+            self.view.zones["strike"] = strike_zones
+            self.view.zones["rush"] = [zone for zone in strike_zones if zone.target != HERO_TARGET]
+            self.view.zones["hero_strike"] = strike_zones
+            self.view.zones["play"] = [DropZone(None, OWN_BOARD)]
+            self.view.zones["place_unit"] = self._placement_zones(len(own["board"]))
+            board_limit = self.state.get("board_limit", BOARD_CAPACITY)
+            either_side = []
+            if len(own["board"]) + len(own.get("locations", ())) < board_limit:
+                either_side.extend(self.view.zones["place_unit"])
+            if len(remote["board"]) + len(remote.get("locations", ())) < board_limit:
+                either_side.extend(self._placement_zones(len(remote["board"]), friendly=False))
+            self.view.zones["place_on_either_board"] = either_side
+            for kind in ("any_unit", "any_character", "enemy_unit", "enemy_character", "wounded_unit"):
+                self.view.zones[kind] = self._spell_zones(kind)
+            self.view.zones["location_target"] = self._spell_zones("any_unit", respect_elusive=False)
+            if own["energy"]:
+                self.view.zones[TRADE_TARGET] = [DropZone(TRADE_TARGET, OWN_DECK.adjusted(-8, -8, 8, 8))]
+
+        if self._active() and own.get("hero_attack") and not own["hero_attacked"] and not own.get("hero_frozen"):
+            text = f"Glisse ton héros vers une cible · {own['hero_attack']} ATQ"
+            if own.get("durability"):
+                text += f" · {own['durability']} DUR"
+            attack = QPushButton()
+            attack.setFixedSize(88, 85)
+            attack.setAccessibleName(text)
+            attack.setToolTip(text)
+            attack.setCursor(Qt.CursorShape.PointingHandCursor)
+            attack.setStyleSheet("background: transparent; border: 2px solid #91ed83; border-radius: 40px;")
+            proxy = self._place(attack, CENTER - 44, PLAYER_Y, 3)
+            proxy.setData(DRAG_SOURCE, ["hero_strike", 0])
 
         self.end_proxy.show()
-        self.end.setEnabled(self._active())
+        choosing = self.state.get("mulligan", False)
+        self.end.setText("Valider la main" if choosing else "Fin du tour")
+        self.end.setEnabled(self._active() or (choosing and not self.pending))
 
         self._render_history()
+        if own.get("can_say_sorry") and state.get("winner") is None:
+            sorry = QPushButton("Pardon !")
+            sorry.setFixedSize(84, 28)
+            sorry.setEnabled(not self.pending)
+            sorry.clicked.connect(lambda: self._submit("say_sorry"))
+            self._place(sorry, CENTER - 245, PLAYER_Y + 18, 3)
         hand = own["hand"]
+        costs = own.get("hand_costs", [self.cards[key].cost for key in hand])
+        resources = own.get("hand_resources", ["health" if self.cards[key].pays_health else "mana" for key in hand])
         for index, key in enumerate(hand):
-            card = CARDS[key]
+            card = self.cards[key]
             offset = index - (len(hand) - 1) / 2
-            button = HandCard(key)
-            space = card.effect or len(own["board"]) < BOARD_CAPACITY
+            button = HandCard(key, self.cards, cost=costs[index], resource=resources[index])
+            space = (card.effect not in {"", "location"} or len(own["board"]) + len(own.get("locations", ()))
+                     < self.state.get("board_limit", BOARD_CAPACITY))
+            if card.playable_on_enemy_board:
+                space = bool(self.view.zones.get("place_on_either_board"))
             target = card.effect not in {"mend", "rally"} or bool(own["board"])
-            allowed = self._active() and card.cost <= own["energy"] and space and target
-            button.setEnabled(allowed)
+            spell = card.upgraded_spell if card.upgraded_spell and own.get("max_mana", 0) >= card.manathirst else card.spell
+            drag_kind = (spell.targets if spell and card.effect == "catalog_spell" else "") or "play"
+            if spell and spell.kind == "herald_sinestra_damage" and not own.get("combo_active"):
+                drag_kind = "play"
+            if not card.effect:
+                drag_kind = "place_on_either_board" if card.playable_on_enemy_board else "place_unit"
+            available = {"health": own["resolve"] - 1, "corpses": own.get("corpses", 0), "mana": own["energy"]}
+            affordable = costs[index] <= available[resources[index]]
+            allowed = (self._active() and affordable and space and target and not (own.get("minions_only") and card.effect)
+                       and card.prepared_turn != self.state["turn"]
+                       and not (spell and spell.kind in {"shifting_scroll", "untransformed_shadow_of_demise"})
+                       and bool(self.view.zones.get(drag_kind)))
+            if card.effect == "secret":
+                active_secrets = own.get("secrets", ())
+                allowed = allowed and len(active_secrets) < 5 and all(
+                    self.cards[key].spell.kind != card.spell.kind for key in active_secrets
+                )
+            deck_action = ((card.tradeable and own["remaining"])
+                           or (card.preparable and card.prepared_turn is None and costs[index] > 1))
+            trade = bool(deck_action and self.view.zones.get(TRADE_TARGET))
+            button.setEnabled(allowed or trade or choosing)
+            if choosing:
+                button.setCheckable(True)
+                button.setChecked(index in self.mulligan_choices)
+                button.toggled.connect(lambda checked, slot=index: self._select_mulligan(slot, checked))
             proxy = self._place(button, CENTER - 63 + offset * 93, 605 + abs(offset) * 4, 10 + index)
-            if allowed:
-                proxy.setData(DRAG_SOURCE, ["play", index])
+            if allowed or trade:
+                proxy.setData(DRAG_SOURCE, [drag_kind if allowed else "trade_only", index])
+            if trade:
+                proxy.setData(TRADE_SOURCE, True)
             proxy.setTransformOriginPoint(63, 135)
             proxy.setRotation(offset * 5)
             proxy.setScale(.95)
             self.card_buttons.append(button)
+        choices = self.state.get("choices", ())
+        if self.state.get("rewind_available") and self._local_turn():
+            for offset, label, action in (
+                (-158, "Garder le résultat", "keep_timeline"), (8, "Rembobiner", "rewind"),
+            ):
+                button = QPushButton(label)
+                button.clicked.connect(lambda _checked=False, kind=action: self._submit(kind))
+                self._place(button, CENTER + offset, 275, 110)
+        elif choices:
+            earth_roar_slots = self.state.get("earth_roar_slots", ())
+            for index, key in enumerate(choices):
+                if earth_roar_slots:
+                    slot = earth_roar_slots[index]
+                    unit = remote["board"][slot]
+                    button = QPushButton(f"{slot + 1} · {self.cards[key].name}\n{unit['health']} PV")
+                    button.setFixedWidth(134)
+                else:
+                    discount = self.state.get("choice_discount", 0)
+                    button = HandCard(key, self.cards, cost=max(0, self.cards[key].cost - discount))
+                button.clicked.connect(lambda _checked=False, slot=index: self._select_board_choice(slot))
+                offset = index - (len(choices) - 1) / 2
+                self._place(button, CENTER - 63 + offset * 145, 275, 110)
 
-        if self._active():
-            self.view.zones["play"] = [DropZone(None, OWN_BOARD)]
-            self.view.zones["strike"] = [
-                DropZone(target, ENEMY_HERO if target == HERO_TARGET
-                         else self.opponent_units[target].sceneBoundingRect())
-                for target in attack_targets(unit["card"] for unit in remote["board"])
-            ]
+    def _render_hero_effects(self, player: dict, y: int) -> None:
+        progress = player.get("equilibrium_remaining", {})
+        storm = player.get("storm_gates_remaining", 0)
+        lost_city = player.get("lost_city_remaining", 0)
+        sequence = player.get("forbidden_sequence_remaining", 0)
+        food_chain = player.get("food_chain_remaining", ())
+        if progress or storm or lost_city or sequence or food_chain:
+            labels = {"HOLY": "Sacré", "SHADOW": "Ombre"}
+            entries = [f"{labels[school]} {count}" for school, count in progress.items()]
+            if storm:
+                entries.append(f"Assaut {storm}")
+            if lost_city:
+                entries.append(f"Cité perdue · {lost_city} tour(s)")
+            if sequence:
+                entries.append(f"Séquence interdite · {sequence} Découverte(s)")
+            if food_chain:
+                entries.append("Chaîne alimentaire · " + ", ".join(map(str, food_chain)) + " ATQ")
+            remaining = " · ".join(entries)
+            quest = QLabel(remaining)
+            quest.setStyleSheet("color: #ffe6a3; background: #503a24; border-radius: 6px; padding: 3px 8px;")
+            quest.setToolTip("Quêtes en cours — cartes restant à jouer")
+            self._place(quest, CENTER - 171, y + 48, 4)
+        count = player.get("secret_count", 0)
+        if not count:
+            return
+        badge = QLabel(f"Secrets · {count}")
+        badge.setStyleSheet("color: #f2caff; background: #482953; border-radius: 6px; padding: 3px 8px;")
+        badge.setToolTip("\n".join(self.cards[key].name for key in player.get("secrets", ()))
+                         or "Secrets adverses face cachée")
+        self._place(badge, CENTER - 171, y + 73, 4)
 
-    def _render_units(self, units: list[dict], y: int, *, friendly: bool) -> None:
+    def _render_auras(self, player: dict, y: int) -> None:
+        active = [(name, turns) for name, durations in player.get("auras", {}).items() for turns in durations]
+        scheduled = player.get("start_effects", ())
+        if not active and not scheduled:
+            return
+        counts = [f"Auras · {len(active)}"] if active else []
+        if scheduled:
+            counts.append(f"À venir · {len(scheduled)}")
+        badge = QLabel("   ".join(counts))
+        badge.setStyleSheet("color: #f9e3b2; background: #624823; border-radius: 6px; padding: 3px 8px;")
+        badge.setToolTip("\n".join([*(f"{name} · {turns} tour(s)" for name, turns in active),
+                                   *(f"{name} · prochain tour" for name in scheduled)]))
+        self._place(badge, CENTER + 165, y + 73, 4)
+
+    def _placement_zones(self, count: int, *, friendly: bool = True) -> list[DropZone]:
+        board = OWN_BOARD if friendly else ENEMY_BOARD
+        centers = [self.unit_sprites[(friendly, index)].sceneBoundingRect().center().x() for index in range(count)]
+        edges = [board.left(), *centers, board.right()]
+        return [
+            DropZone(index if friendly else f"enemy:{index}", QRectF(left, board.top(), right - left, board.height()))
+            for index, (left, right) in enumerate(zip(edges, edges[1:]))
+        ]
+
+    def _spell_zones(self, targets: str, *, respect_elusive: bool = True) -> list[DropZone]:
+        viewer = self.state["viewer"]
+        zones = []
+        for (friendly, index), proxy in self.unit_sprites.items():
+            if targets == "any_hero":
+                break
+            unit = self.state["players"][viewer if friendly else 1 - viewer]["board"][index]
+            if unit.get("dormant"):
+                continue
+            if targets == "wounded_unit" and unit["health"] >= unit.get("max_health", self.cards[unit["card"]].health):
+                continue
+            if (friendly and targets.startswith("enemy_")) or (not friendly and (unit.get("stealth") or unit.get("immune"))):
+                continue
+            if not friendly and targets.startswith("friendly_"):
+                continue
+            if targets == "friendly_undead" and not self.cards[unit["card"]].minion_types & {"UNDEAD", "ALL"}:
+                continue
+            if targets == "friendly_deathrattle" and not unit.get("deathrattle"):
+                continue
+            if respect_elusive and unit.get("elusive"):
+                continue
+            zones.append(DropZone(f"own:{index}" if friendly else index, proxy.sceneBoundingRect()))
+        if targets in {"any_character", "any_hero"}:
+            zones.append(DropZone(OWN_HERO_TARGET, OWN_HERO))
+        if ((targets.endswith("_character") or targets == "any_hero")
+                and not self.state["players"][1 - viewer].get("hero_immune")):
+            zones.append(DropZone(HERO_TARGET, ENEMY_HERO))
+        return zones
+
+    def _render_power(self, player: dict, y: int, *, local: bool, enemy_count: int = 0) -> PowerToken | None:
+        if passive_powers := player.get("passive_powers"):
+            primary = None
+            for index, key in enumerate(passive_powers):
+                token = PowerToken(key, False, False, local)
+                proxy = self._place(token, CENTER + 75 + 84 * index, y + 3, 3)
+                proxy.setToolTip(token.toolTip())
+                if index == 0:
+                    primary = token
+            return primary
+        power_key = player.get("power_key") or player.get("hero_card") or player["crest"]
+        power = CLASS_POWERS.get(power_key) or POWERS.get(power_key)
+        if power is None:
+            return None
+        allowed = (
+            local and self._active() and not player["power_used"] and player["energy"] >= (
+                power.cost if player.get("power_cost") is None else player["power_cost"]
+            )
+            and (not power.targets_unit or enemy_count > 0)
+            and (power.kind not in {"recruit", "dk", "totem", "inferno"}
+                 or len(player["board"]) + len(player.get("locations", ()))
+                 < self.state.get("board_limit", BOARD_CAPACITY))
+        )
+        token = PowerToken(power_key, player["power_used"], allowed, local, cost=player.get("power_cost"),
+                           damage=player.get("power_damage"))
+        proxy = self._place(token, CENTER + 75, y + 3, 3)
+        proxy.setToolTip(token.toolTip())
+        if allowed:
+            if power.targets:
+                proxy.setData(DRAG_SOURCE, ["power", 0])
+                self.view.zones["power"] = self._spell_zones(power.targets)
+            elif power.targets_unit:
+                proxy.setData(DRAG_SOURCE, ["power", 0])
+                remote = self.state["players"][1 - self.state["viewer"]]
+                self.view.zones["power"] = [
+                    DropZone(index, target.sceneBoundingRect()) for index, target in self.opponent_units.items()
+                    if not any(remote["board"][index].get(flag) for flag in ("stealth", "elusive", "immune", "dormant"))
+                ]
+            else:
+                token.clicked.connect(lambda: self._submit("power"))
+        return token
+
+    def _float_damage(self, damage: int, y: int) -> None:
+        item = self.scene.addSimpleText(f"−{damage}", QFont("Georgia", 21, QFont.Weight.Bold))
+        item.setBrush(QColor("#ffe5a1"))
+        item.setPen(QPen(QColor("#7e3425"), 1.1))
+        item.setZValue(95)
+        item.setPos(CENTER - 27, y + 22)
+        animation = QVariantAnimation(self)
+        animation.setStartValue(0.0)
+        animation.setEndValue(1.0)
+        animation.setDuration(640)
+        animation.valueChanged.connect(
+            lambda step: (item.setY(y + 22 - step * 29), item.setOpacity(1 - step ** 2))
+        )
+        self.effects[animation] = item
+        animation.finished.connect(lambda: self._remove_effect(animation))
+        animation.start()
+
+    def _remove_effect(self, animation: QVariantAnimation) -> None:
+        self.scene.removeItem(self.effects.pop(animation))
+        animation.deleteLater()
+
+    def _clear_effects(self) -> None:
+        for animation in tuple(self.effects):
+            animation.stop()
+            self._remove_effect(animation)
+
+    def _render_units(self, player: dict, y: int, *, friendly: bool) -> None:
+        units, locations = player["board"], player.get("locations", ())
+        center = (len(units) + len(locations) - 1) / 2
         for index, unit in enumerate(units):
-            offset = index - (len(units) - 1) / 2
-            ready = friendly and unit["ready"] and self._active()
-            token = UnitToken(unit, ready)
+            offset = index - center
+            ready = friendly and unit["ready"] and unit["attack"] > 0 and self._active()
+            token = UnitToken(unit, ready, self.cards)
             proxy = self._place(token, CENTER - 48 + offset * 106, y, 2)
+            self.unit_sprites[(friendly, index)] = proxy
             if ready:
-                proxy.setData(DRAG_SOURCE, ["strike", index])
+                proxy.setData(DRAG_SOURCE, ["rush" if unit.get("rush_only") else "strike", index])
                 self.unit_buttons[index] = token
+            if friendly and self._active() and unit.get("abilities"):
+                token.setEnabled(True)
+                token.clicked.connect(lambda _checked=False, slot=index: self._choose_old_god_ability(slot))
             if not friendly:
                 self.opponent_units[index] = proxy
+        for index, location in enumerate(locations):
+            card = self.cards[location["card"]]
+            button = QPushButton(f"{card.name}\n{location['durability']} DUR")
+            button.setFixedSize(96, 90)
+            button.setToolTip(card.description if location["ready"] else f"{card.description}\nRecharge en cours.")
+            button.setEnabled(friendly and self._active() and location["ready"])
+            proxy = self._place(button, CENTER - 48 + (len(units) + index - center) * 106, y, 2)
+            proxy.setToolTip(button.toolTip())
+            if card.spell.targets:
+                proxy.setData(DRAG_SOURCE, ["location_target", index])
+            else:
+                button.clicked.connect(lambda _checked=False, slot=index: self._submit("location", slot))
+
+    def _capture_combat(self, motion: dict | None):
+        if motion is None:
+            return None
+        actor = motion["actor"]
+        friendly = self.state["viewer"] == actor
+        deaths = motion.get("deaths", [])
+        glyphs = {}
+
+        def unit_snapshot(side: bool, slot: int) -> Sprite | None:
+            key = side, slot
+            proxy = self.unit_sprites.get(key)
+            if proxy is not None and key not in glyphs:
+                glyphs[key] = Sprite(proxy.widget().grab(), proxy.sceneBoundingRect().center())
+            return glyphs.get(key)
+
+        source = target = None
+        origin, destination = motion.get("source"), motion.get("target")
+        if origin == HERO_TARGET:
+            y = PLAYER_Y if friendly else ENEMY_Y
+            art = QPixmap(90, 88)
+            art.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(art)
+            painter.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+            portrait(painter, QRectF(2, 2, 86, 84), self.state["players"][actor]["crest"],
+                     GOLD, oval=True, width=3)
+            painter.end()
+            source = Sprite(art, QPointF(CENTER, y + 42))
+        elif origin is not None:
+            source = unit_snapshot(friendly, origin)
+
+        if destination == HERO_TARGET:
+            target = QPointF(CENTER, (ENEMY_Y if friendly else PLAYER_Y) + 42)
+        elif destination is not None:
+            proxy = self.unit_sprites.get((not friendly, destination))
+            if proxy is not None:
+                target = proxy.sceneBoundingRect().center()
+
+        dead = [
+            sprite for seat, slot in deaths
+            if (sprite := unit_snapshot(seat == self.state["viewer"], slot)) is not None
+        ]
+        attacker_died = [actor, origin] in deaths
+        return source, target, dead, attacker_died, motion.get("cue"), friendly, origin
+
+    def _play_combat(self, source, target, dead, attacker_died, cue, friendly, origin) -> None:
+        hidden = None
+        hero_moves = source is not None and target is not None and origin == HERO_TARGET
+        if hero_moves:
+            self.surface.hero_in_motion = not friendly
+            self.surface.update()
+        elif source is not None and target is not None and not attacker_died:
+            hidden = self.unit_sprites.get((friendly, origin))
+            if hidden is not None:
+                hidden.hide()
+
+        def restore() -> None:
+            if hidden is not None:
+                hidden.show()
+            if hero_moves:
+                self.surface.hero_in_motion = None
+                self.surface.update()
+
+        self.combat.play(source, target, dead, attacker_died, cue, restore)
 
     def _render_history(self) -> None:
         title = QPushButton("Journal")
@@ -276,7 +718,7 @@ class BoardView(QWidget):
         title.clicked.connect(self._open_history)
         self._place(title, 8, 23)
         for index, event in enumerate(reversed(self.state["history"][-9:])):
-            key = next((key for key, card in CARDS.items() if card.name in event), None)
+            key = next((key for key, card in self.cards.items() if card.name in event), None)
             button = HistoryTile(key, event)
             button.clicked.connect(self._open_history)
             self._place(button, 13, 68 + index * 59)
@@ -297,27 +739,237 @@ class BoardView(QWidget):
     def _drag_started(self, kind: str) -> None:
         if kind == "play":
             self.notice.setText("Dépose la carte sur ton plateau.")
+        elif kind == "place_unit":
+            self.notice.setText("Dépose le serviteur à l’emplacement voulu.")
+        elif kind == "place_on_either_board":
+            self.notice.setText("Dépose le serviteur sur l’un des deux plateaux.")
+        elif kind == "power":
+            self.notice.setText("Dépose le pouvoir sur une cible surlignée.")
+        elif kind in {"any_unit", "any_character", "enemy_unit", "enemy_character", "wounded_unit"}:
+            self.notice.setText("Lance le sort sur une cible surlignée.")
+        elif kind == "location_target":
+            self.notice.setText("Glisse le lieu sur une cible surlignée.")
+        elif kind == "trade_only":
+            self.notice.setText("Glisse la carte sur ta pioche pour l’échanger contre 1 mana.")
         else:
-            self.notice.setText("Dépose ton unité sur une cible surlignée.")
+            self.notice.setText("Dépose l’attaquant sur une cible surlignée.")
 
     def _drop(self, kind: str, index: int, target: object) -> None:
         if not kind:
             self.notice.setText(self._turn_text())
             return
+        if kind == "place_on_either_board":
+            kind = "play"
+        elif kind == "place_unit":
+            state = self.state
+            own = state["players"][state["viewer"]]
+            card = self.cards[own["hand"][index]]
+            if card.options:
+                options = [slot for slot, branch in enumerate(card.options) if branch.corpse_cost <= own["corpses"]]
+                if len(options) > 1:
+                    self._choose_spell_option(index, card.options, card.option_labels, placement=target,
+                                              available_options=options)
+                    return
+            hand_targets = own.get("hand_battlecry_targets")
+            targets = hand_targets[index] if hand_targets is not None else card.battlecry and card.battlecry.targets
+            if targets:
+                self._choose_battlecry_target(index, target, targets)
+                return
+            kind = "play"
+        elif kind in {"any_unit", "any_character", "enemy_unit", "enemy_character", "wounded_unit"}:
+            kind = "play"
+        elif kind == "rush":
+            kind = "strike"
+        elif kind == "location_target":
+            kind = "location"
+        elif kind == TRADE_TARGET:
+            own = self.state["players"][self.state["viewer"]]
+            if self.cards[own["hand"][index]].preparable:
+                kind = "prepare"
+            target = None
+        elif kind == "play":
+            state = self.state
+            card = self.cards[state["players"][state["viewer"]]["hand"][index]]
+            if card.options:
+                self._choose_spell_option(index, card.options, card.option_labels)
+                return
         self._submit(kind, index, target)
 
-    def _submit(self, kind: str, index: int = 0, target: object = None) -> None:
-        if not self._active():
+    def _choose_spell_option(
+        self, index: int, options: tuple, labels: tuple[str, ...], *,
+        placement: int | None = None, available_options: list[int] | None = None,
+    ) -> None:
+        state = self.state
+        title = "Dépense de cadavres" if available_options is not None else "Choix des armes"
+        menu = QMenu(title, self)
+        menu.addSection(title)
+
+        def select(option: int) -> None:
+            if self.state is not state or not self._active():
+                return
+            spell = options[option]
+            if not spell.targets:
+                self._submit("play", index, placement, option=option)
+                return
+            zones = self._spell_zones(spell.targets)
+            self._choose_target("Cible du sort", zones,
+                                lambda target: self._submit("play", index, target, option=option))
+
+        for option, (spell, label) in enumerate(zip(options, labels)):
+            if available_options is not None and option not in available_options:
+                continue
+            action = menu.addAction(label[0].upper() + label[1:])
+            own = state["players"][state["viewer"]]
+            available = spell.corpse_cost <= own.get("corpses", 0)
+            if spell.kind == "summon":
+                available &= (len(own["board"]) + len(own.get("locations", ()))
+                              < state.get("board_limit", BOARD_CAPACITY))
+            action.setEnabled(available and (not spell.targets or bool(self._spell_zones(spell.targets))))
+            action.triggered.connect(lambda _checked=False, slot=option: select(slot))
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(QCursor.pos())
+
+    def _choose_battlecry_target(self, index: int, position: int, targets: str) -> None:
+        zones = self._spell_zones(targets, respect_elusive=False)
+        viewer = self.state["viewer"]
+        players = self.state["players"]
+        card = self.cards[players[viewer]["hand"][index]]
+        if card.battlecry and card.battlecry.kind == "steal_by_source_health":
+            rivals = players[1 - viewer]["board"]
+            zones = [zone for zone in zones if rivals[zone.target]["health"] <= card.health]
+        if not zones:
+            self._submit("play", index, position=position)
+            return
+        if card.battlecry and card.battlecry.kind == "fetid_devourer":
+            count = min(card.battlecry.amount, len(zones))
+
+            def pick(selected: list[int]) -> None:
+                if len(selected) == count:
+                    self._submit("play", index, selected, position=position)
+                    return
+                available = [zone for zone in zones if zone.target not in selected]
+                self._choose_target(f"Cible {len(selected) + 1}/{count}", available,
+                                    lambda target: pick([*selected, target]))
+
+            pick([])
+            return
+        self._choose_target("Cible du Cri de guerre", zones,
+                            lambda target: self._submit("play", index, target, position=position))
+
+    def _choose_old_god_ability(self, index: int) -> None:
+        state = self.state
+        own = state["players"][state["viewer"]]
+        unit = own["board"][index]
+        abilities = self.cards[unit["card"]].old_god_abilities
+        menu = QMenu("Capacités du Dieu très ancien", self)
+
+        def select(slot: int) -> None:
+            if self.state is not state or not self._active():
+                return
+            name, effect = abilities[slot]
+            if effect.targets:
+                zones = self._spell_zones(effect.targets, respect_elusive=False)
+                if effect.kind in {"nzoth_mastery", "nzoth_domain"}:
+                    valid = {f"own:{i}" for i, ally in enumerate(own["board"]) if i != index
+                             and (effect.kind == "nzoth_domain" or ally.get("deathrattle"))}
+                    zones = [zone for zone in zones if zone.target in valid]
+                self._choose_target(name, zones,
+                                    lambda target: self._submit("old_god_ability", index, target, option=slot))
+            else:
+                self._submit("old_god_ability", index, option=slot)
+
+        for slot in unit["abilities"]:
+            action = menu.addAction(abilities[slot][0])
+            action.triggered.connect(lambda _checked=False, option=slot: select(option))
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(QCursor.pos())
+
+    def _select_board_choice(self, index: int) -> None:
+        targets = self.state.get("choice_targets", ())
+        if targets and targets[index]:
+            zones = self._spell_zones(targets[index], respect_elusive=False)
+            self._choose_target("Cible de la capacité", zones,
+                                lambda target: self._submit("choose", index, target))
+        else:
+            self._submit("choose", index)
+
+    def _choose_target(self, title: str, zones: list[DropZone], on_selected) -> None:
+        state = self.state
+        menu = QMenu(title, self)
+        menu.addSection(title)
+        for zone in zones:
+            target = zone.target
+            if target in (HERO_TARGET, OWN_HERO_TARGET):
+                label = "Ton héros" if target == OWN_HERO_TARGET else "Héros adverse"
+            else:
+                friendly = isinstance(target, str)
+                slot = int(target[4:]) if friendly else target
+                player = state["players"][state["viewer"] if friendly else 1 - state["viewer"]]
+                unit = player["board"][slot]
+                side = "Allié" if friendly else "Adverse"
+                label = f"{side} {slot + 1} · {self.cards[unit['card']].name}"
+            action = menu.addAction(label)
+            action.triggered.connect(
+                lambda _checked=False, target=zone.target:
+                on_selected(target) if self.state is state else None
+            )
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(QCursor.pos())
+
+    def _submit(
+        self, kind: str, index: int = 0, target: object = None, *,
+        position: int | None = None, option: int | None = None,
+    ) -> None:
+        resolving = ((kind == "choose" and self.state.get("choices"))
+                     or (kind in {"keep_timeline", "rewind"} and self.state.get("rewind_available")))
+        emote = kind == "say_sorry" and not self.pending
+        if not self._active() and not (resolving and self._local_turn() and not self.pending) and not emote:
             return
         state = self.state
         self.pending = True
         self.end.setEnabled(False)
+        if self.power_button is not None:
+            self.power_button.setEnabled(False)
         self.view.zones.clear()
         intent = {"kind": kind, "revision": state["revision"], "index": index, "target": target}
+        if position is not None:
+            intent["position"] = position
+        if option is not None:
+            intent["option"] = option
 
         # Let Qt finish processing the input event before a new state updates
         # the scene and disposes of the old card widgets.
         QTimer.singleShot(0, self, lambda: self._dispatch(state, intent))
+
+    def _select_mulligan(self, index: int, selected: bool) -> None:
+        if selected:
+            self.mulligan_choices.add(index)
+        else:
+            self.mulligan_choices.discard(index)
+
+    def _confirm_turn(self) -> None:
+        state = self.state
+        if state and state.get("mulligan") and not self.pending:
+            self.pending = True
+            self.end.setEnabled(False)
+            intent = {"kind": "mulligan", "indices": sorted(self.mulligan_choices), "revision": state["revision"]}
+            QTimer.singleShot(0, self, lambda: self._dispatch(state, intent))
+        else:
+            self._submit("end")
+
+    def _tick_turn(self) -> None:
+        if not self._local_turn() or self.pending:
+            return
+        remaining = max(0, TURN_SECONDS * 1000 - self.turn_clock.elapsed())
+        if remaining <= 15_000:
+            seconds = (remaining + 999) // 1000
+            self.turn_remaining.setText(f"{seconds} s")
+            self.turn_fuse.setValue(remaining)
+            self.turn_remaining.show()
+            self.turn_fuse.show()
+        if not remaining:
+            kind = "keep_timeline" if self.state.get("rewind_available") else "choose" if self.state.get("choices") else "end"
+            self._submit(kind)
 
     def _dispatch(self, state: dict, intent: dict) -> None:
         if self.state is state and self.pending:

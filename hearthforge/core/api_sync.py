@@ -19,7 +19,7 @@ from hearthforge.core.database import ART_DIR, DATA_DIR, Database, art_file, ens
 JSON_URL = "https://api.hearthstonejson.com/v1/latest/frFR/cards.collectible.json"
 IMAGE_URL = "https://art.hearthstonejson.com/v1/render/latest/frFR/512x/{card_id}.png"
 MAX_PARALLEL_RENDERS = 15
-_PLAYABLE = {"MINION", "SPELL", "WEAPON", "HERO"}
+_PLAYABLE = {"MINION", "SPELL", "WEAPON", "HERO", "LOCATION"}
 
 
 def format_size(num_bytes: int) -> str:
@@ -47,10 +47,11 @@ def _row_from_api(raw: dict) -> dict | None:
     if not isinstance(card_id, str) or not re.fullmatch(r"[A-Za-z0-9_]+", card_id) or not name:
         return None
     health = raw.get("health")
-    if health is None and card_type == "WEAPON":
+    if health is None and card_type in {"WEAPON", "LOCATION"}:
         health = raw.get("durability")
     mechanics = raw.get("mechanics") or []
     classes = raw.get("classes") or []
+    races = raw.get("races") or ([raw["race"]] if raw.get("race") else [])
 
     return {
         "id": card_id,
@@ -65,6 +66,9 @@ def _row_from_api(raw: dict) -> dict | None:
         "mechanics": json.dumps(list(mechanics), ensure_ascii=False),
         "card_set": raw.get("set") or "",
         "classes": json.dumps(list(classes), ensure_ascii=False),
+        "spell_school": raw.get("spellSchool") or "",
+        "minion_types": json.dumps(races, ensure_ascii=False),
+        "rune_cost": json.dumps(raw.get("runeCost") or {}),
     }
 
 

@@ -150,6 +150,9 @@ class Card:
     mechanics: list[str] = field(default_factory=list)
     card_set: str = ""
     classes: list[str] = field(default_factory=list)
+    spell_school: str | None = None
+    minion_types: tuple[str, ...] | None = None
+    rune_cost: dict[str, int] | None = None
 
     def snapshot(self) -> dict:
         return {
@@ -165,6 +168,9 @@ class Card:
             "mechanics": list(self.mechanics),
             "card_set": self.card_set,
             "classes": list(self.classes),
+            "spell_school": self.spell_school,
+            "minion_types": self.minion_types,
+            "rune_cost": self.rune_cost,
         }
 
     def allows_class(self, hero_class: str) -> bool:

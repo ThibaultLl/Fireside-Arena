@@ -4,13 +4,15 @@ from pathlib import Path
 
 from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QFrame,
-    QHBoxLayout, QLabel, QLineEdit, QMainWindow, QPushButton, QSpinBox,
+    QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton, QSpinBox,
     QStackedWidget, QVBoxLayout, QWidget,
 )
 
+from hearthforge.core.catalog_duel import UnsupportedDeck
 from hearthforge.core.database import Database
 from hearthforge.ui.duel_session import DuelSession
 from hearthforge.ui.views.board_view import BoardView
+from hearthforge.ui.views.collection_board import CollectionBoard
 from hearthforge.ui.views.deckbuilder_view import DeckbuilderView
 from hearthforge.ui.views.lobby_view import LobbyView
 from hearthforge.ui.views.sync_view import SyncView
@@ -36,8 +38,13 @@ class MainWindow(QMainWindow):
         self.sync_view = SyncView(database)
         self.lobby = LobbyView(database)
         self.lobby.session_changed.connect(self._session_changed)
+        self.lobby.solo_requested.connect(self._show_solo)
         self.session_page = BoardView(stylesheet)
-        self.session_page.leave.connect(self.lobby.leave)
+        self.card_board = CollectionBoard(database)
+        self.card_board.solo_requested.connect(self.lobby.request_solo)
+        self.lobby.solo_available.connect(self.card_board.set_solo_available)
+        self.peer_phase = "offline"
+        self.session_page.leave.connect(self._leave_board)
         self.duel = DuelSession(database, self.lobby.node, self.session_page)
         self.sync_view.sync.finished.connect(self._refresh_collection)
         layout.addWidget(self._sidebar())
@@ -59,7 +66,7 @@ class MainWindow(QMainWindow):
         self.navigation.idClicked.connect(self._show_page)
         for label, page in (
             ("Accueil", self.lobby),
-            ("Constructeur", self.deckbuilder),
+            ("Collection", self.deckbuilder),
             ("Plateau", self.session_page),
             ("Synchro", self.sync_view),
         ):
@@ -69,8 +76,8 @@ class MainWindow(QMainWindow):
             button.setCheckable(True)
             self.navigation.addButton(button, index)
             layout.addWidget(button)
-        self.navigation.button(2).setEnabled(False)
-        self.navigation.button(2).setToolTip("Disponible pendant une partie")
+        self.pages.addWidget(self.card_board)
+        self.navigation.button(2).setToolTip("Jouer un duel ou consulter les cartes du catalogue")
 
         layout.addStretch()
         network = self.network = QLabel("P2P · Hors ligne")
@@ -83,25 +90,65 @@ class MainWindow(QMainWindow):
 
     def _show_page(self, index: int) -> None:
         self.navigation.button(index).setChecked(True)
+        if index == 2 and not self.duel.solo and self.peer_phase != "connected":
+            self.pages.setCurrentWidget(self.card_board)
+            self.card_board.reload_collection()
+            return
         self.pages.setCurrentIndex(index)
         if index == 0:
             self.lobby.refresh()
         if index == 1:
             self.deckbuilder.reload_collection()
 
+    def _show_solo(self, deck: int | str | None) -> None:
+        if not self.duel.solo:
+            if deck is None:
+                return
+            try:
+                self.duel.start_solo(deck)
+            except UnsupportedDeck as exc:
+                dialog = QMessageBox(self)
+                dialog.setWindowTitle("Effets à intégrer")
+                dialog.setText(str(exc))
+                dialog.setInformativeText(f"{len(exc.names)} cartes distinctes bloquent ce deck. "
+                                          "Tu peux sélectionner Mage · Deck préconstruit pour jouer avec les effets disponibles.")
+                dialog.setDetailedText("\n".join(exc.names))
+                dialog.addButton("Fermer", QMessageBox.ButtonRole.RejectRole)
+                dialog.finished.connect(dialog.deleteLater)
+                dialog.open()
+                return
+            except ValueError as exc:
+                self.lobby.status.setText(str(exc))
+                self.card_board.show_solo_error(str(exc))
+                return
+            self.lobby.set_solo_active(True)
+            self.network.setText("Solo · Contre l’IA")
+        self._show_page(2)
+
+    def _leave_board(self) -> None:
+        if not self.duel.solo:
+            self.lobby.leave()
+            return
+        self.duel.leave_solo()
+        self.lobby.set_solo_active(False)
+        self.network.setText("P2P · Hors ligne")
+        self._show_page(0)
+
     def _session_changed(self, phase: str, detail: str) -> None:
         labels = {"offline": "Hors ligne", "listening": "En écoute", "connected": "Connecté"}
         self.network.setText(f"P2P · {labels[phase]}")
-        self.navigation.button(2).setEnabled(phase == "connected")
+        self.peer_phase = phase
         self.duel.update_status(phase, detail)
         if phase == "connected":
             self._show_page(2)
-        elif self.pages.currentIndex() == 2:
+        elif self.pages.currentWidget() is self.session_page:
             self._show_page(0)
 
     def _refresh_collection(self) -> None:
         if self.pages.currentWidget() is self.deckbuilder:
             self.deckbuilder.reload_collection()
+        elif self.pages.currentWidget() is self.card_board:
+            self.card_board.reload_collection()
 
     def _settings(self) -> None:
         dialog = QDialog(self)

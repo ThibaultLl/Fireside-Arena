@@ -11,7 +11,7 @@ from typing import Any, Callable
 
 from hearthforge.core.card_effects import DUEL_RULES
 
-PROTOCOL_VERSION = 3
+PROTOCOL_VERSION = 5
 MAX_MESSAGE = 64 * 1024
 HANDSHAKE_TIMEOUT = 8
 RULES = (DUEL_RULES, "standard", "libre", "illimite")
