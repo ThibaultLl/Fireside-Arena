@@ -72,7 +72,7 @@ class LobbyView(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(26, 22, 26, 22)
         layout.setSpacing(14)
-        layout.addWidget(_label("Accueil & multijoueur", "heading"))
+        layout.addWidget(_label("Modes de jeu", "heading"))
         self.profile = _label("", "section")
         layout.addWidget(self.profile)
         layout.addWidget(_label("Héberge une session ou rejoins un adversaire avec son code.", "hint"))

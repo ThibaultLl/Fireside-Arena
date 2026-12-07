@@ -2,15 +2,18 @@
 
 from PySide6.QtCore import QMimeData, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QDrag, QIcon, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QApplication, QFrame, QWidget
+from PySide6.QtWidgets import QApplication, QFrame, QListWidget, QWidget
 
 from hearthforge.core.models import Card
 from hearthforge.ui.widgets.card_widget import CardWidget, trim_card_art
 
 CARD_MIME = "application/x-hearthforge-card-id"
+DECK_CARD_MIME = "application/x-hearthforge-deck-card-id"
 
 
 class DeckSourceCard(CardWidget):
+    right_clicked = Signal(str)
+    deck_card_dropped = Signal(str)
     icon_size = QSize(125, 174)
     hover_icon_size = QSize(130, 182)
 
@@ -39,12 +42,19 @@ class DeckSourceCard(CardWidget):
                 "QPushButton:hover { border: 2px solid #e6c891; }"
             )
         self.card_id = card.id
+        self.deck_interactions_enabled = False
+        self.setAcceptDrops(False)
         self.press_position = None
+        self.drag_started = False
         self.deck_quantity = ""
 
     def set_deck_quantity(self, quantity: int, limit: int) -> None:
         self.deck_quantity = f"{quantity}/{limit}" if quantity else ""
         self.update()
+
+    def set_deck_interactions_enabled(self, enabled: bool) -> None:
+        self.deck_interactions_enabled = enabled
+        self.setAcceptDrops(enabled)
 
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
@@ -57,6 +67,69 @@ class DeckSourceCard(CardWidget):
             painter.drawRoundedRect(badge, 5, 5)
             painter.setPen(QColor("#fff0d2"))
             painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, self.deck_quantity)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.RightButton:
+            if self.deck_interactions_enabled:
+                self.right_clicked.emit(self.card_id)
+            event.accept()
+            return
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.press_position = event.position().toPoint()
+            self.drag_started = False
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        origin = self.press_position
+        if (
+            not self.deck_interactions_enabled or origin is None
+            or not event.buttons() & Qt.MouseButton.LeftButton
+            or (origin - event.position().toPoint()).manhattanLength() < QApplication.startDragDistance()
+        ):
+            super().mouseMoveEvent(event)
+            return
+        self.press_position = None
+        self.drag_started = True
+        self.setDown(False)
+        drag = QDrag(self)
+        payload = QMimeData()
+        payload.setData(CARD_MIME, self.card_id.encode("utf-8"))
+        drag.setMimeData(payload)
+        if not self.art.isNull():
+            image = self.art.scaled(QSize(85, 123), Qt.AspectRatioMode.KeepAspectRatio,
+                                    Qt.TransformationMode.SmoothTransformation)
+            drag.setPixmap(image)
+            drag.setHotSpot(image.rect().center())
+        drag.exec(Qt.DropAction.CopyAction)
+
+    def mouseReleaseEvent(self, event) -> None:
+        self.press_position = None
+        if self.drag_started:
+            self.drag_started = False
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def dragEnterEvent(self, event) -> None:
+        if event.mimeData().hasFormat(DECK_CARD_MIME):
+            event.setDropAction(Qt.DropAction.MoveAction)
+            event.accept()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event) -> None:
+        if not event.mimeData().hasFormat(DECK_CARD_MIME):
+            event.ignore()
+            return
+        raw = bytes(event.mimeData().data(DECK_CARD_MIME))
+        try:
+            card_id = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            event.ignore()
+            return
+        event.setDropAction(Qt.DropAction.MoveAction)
+        event.accept()
+        self.deck_card_dropped.emit(card_id)
 
 
 class CardStackWidget(QWidget):
@@ -112,42 +185,78 @@ class StackCountBadge(QWidget):
         painter.drawText(self.rect().adjusted(0, -1, 0, -2), int(Qt.AlignmentFlag.AlignCenter), f"x{self.count}")
         painter.end()
 
-    def mousePressEvent(self, event) -> None:
-        if event.button() == Qt.MouseButton.LeftButton:
-            self.press_position = event.position().toPoint()
-        super().mousePressEvent(event)
 
-    def mouseMoveEvent(self, event) -> None:
-        position = self.press_position
-        if (
-            position is None or not event.buttons() & Qt.MouseButton.LeftButton
-            or (position - event.position().toPoint()).manhattanLength() < QApplication.startDragDistance()
-        ):
-            super().mouseMoveEvent(event)
+class DeckCardListWidget(QListWidget):
+    """Deck list that exports one selected card as a move drag."""
+
+    right_clicked = Signal(object)
+    card_dropped = Signal(str)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setDragEnabled(True)
+        self.setAcceptDrops(True)
+        self.viewport().setAcceptDrops(True)
+
+    def startDrag(self, supported_actions) -> None:
+        item = self.currentItem()
+        if item is None:
             return
-        self.press_position = None
-        self.setDown(False)
+        card_id = item.data(Qt.ItemDataRole.UserRole)
+        if not card_id:
+            return
         drag = QDrag(self)
         payload = QMimeData()
-        payload.setData(CARD_MIME, self.card_id.encode("utf-8"))
+        payload.setData(DECK_CARD_MIME, str(card_id).encode("utf-8"))
         drag.setMimeData(payload)
-        if not self.art.isNull():
-            image = self.art.scaled(QSize(85, 123), Qt.AspectRatioMode.KeepAspectRatio,
-                                    Qt.TransformationMode.SmoothTransformation)
-            drag.setPixmap(image)
-            drag.setHotSpot(image.rect().center())
-        drag.exec(Qt.DropAction.CopyAction)
+        drag.exec(Qt.DropAction.MoveAction)
 
-    def mouseReleaseEvent(self, event) -> None:
-        self.press_position = None
-        super().mouseReleaseEvent(event)
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.RightButton:
+            item = self.itemAt(event.position().toPoint())
+            if item is not None:
+                self.setCurrentItem(item)
+                self.right_clicked.emit(item)
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def dragEnterEvent(self, event) -> None:
+        if event.mimeData().hasFormat(CARD_MIME):
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event) -> None:
+        self.dragEnterEvent(event)
+
+    def dropEvent(self, event) -> None:
+        if not event.mimeData().hasFormat(CARD_MIME):
+            event.ignore()
+            return
+        raw = bytes(event.mimeData().data(CARD_MIME))
+        try:
+            card_id = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            event.ignore()
+            return
+        event.setDropAction(Qt.DropAction.CopyAction)
+        event.accept()
+        self.card_dropped.emit(card_id)
 
 class DeckDropPanel(QFrame):
     card_dropped = Signal(str)
+    deck_card_dropped = Signal(str)
 
     def __init__(self) -> None:
         super().__init__()
-        self.setAcceptDrops(True)
+        self.deck_interactions_enabled = False
+        self.setAcceptDrops(False)
+
+    def set_deck_interactions_enabled(self, enabled: bool) -> None:
+        self.deck_interactions_enabled = enabled
+        self.setAcceptDrops(enabled)
 
     def _highlight(self, active: bool) -> None:
         if self.property("dropActive") != active:
@@ -157,7 +266,14 @@ class DeckDropPanel(QFrame):
             self.update()
 
     def dragEnterEvent(self, event) -> None:
-        if event.mimeData().hasFormat(CARD_MIME):
+        if not self.deck_interactions_enabled:
+            event.ignore()
+            return
+        if event.mimeData().hasFormat(DECK_CARD_MIME):
+            self._highlight(True)
+            event.setDropAction(Qt.DropAction.MoveAction)
+            event.accept()
+        elif event.mimeData().hasFormat(CARD_MIME):
             self._highlight(True)
             event.setDropAction(Qt.DropAction.CopyAction)
             event.accept()
@@ -170,7 +286,9 @@ class DeckDropPanel(QFrame):
 
     def dropEvent(self, event) -> None:
         self._highlight(False)
-        raw = bytes(event.mimeData().data(CARD_MIME))
+        from_deck = event.mimeData().hasFormat(DECK_CARD_MIME)
+        mime_type = DECK_CARD_MIME if from_deck else CARD_MIME
+        raw = bytes(event.mimeData().data(mime_type))
         if not 1 <= len(raw) <= 128:
             event.ignore()
             return
@@ -179,6 +297,9 @@ class DeckDropPanel(QFrame):
         except UnicodeDecodeError:
             event.ignore()
             return
-        event.setDropAction(Qt.DropAction.CopyAction)
+        event.setDropAction(Qt.DropAction.MoveAction if from_deck else Qt.DropAction.CopyAction)
         event.accept()
-        self.card_dropped.emit(card_id)
+        if from_deck:
+            self.deck_card_dropped.emit(card_id)
+        else:
+            self.card_dropped.emit(card_id)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import binascii
 from collections import Counter, defaultdict
+from functools import lru_cache
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QCursor, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QShortcut
@@ -14,7 +15,7 @@ from PySide6.QtWidgets import (
     QPushButton, QScrollArea, QStackedWidget, QTabBar, QVBoxLayout, QWidget,
 )
 
-from hearthforge.core.database import Database
+from hearthforge.core.database import Database, art_file
 from hearthforge.core.card_effects import CLASS_POWERS
 from hearthforge.core.models import (
     CLASSES, CLASS_NAMES, MAX_DECK, RARITIES, RARITY_NAMES, Card, Deck,
@@ -25,7 +26,9 @@ from hearthforge.ui.widgets.collection_visuals import (
     AlbumFrame, ClassPortrait, CollectionClassBanner, DeckBanner, HeroDisplay, class_tab_icon,
 )
 from hearthforge.ui.widgets.deck_card_preview import DeckCardPreview
-from hearthforge.ui.widgets.deck_drag import CardStackWidget, DeckDropPanel, DeckSourceCard
+from hearthforge.ui.widgets.deck_drag import (
+    CARD_MIME, DECK_CARD_MIME, CardStackWidget, DeckCardListWidget, DeckDropPanel, DeckSourceCard,
+)
 from hearthforge.ui.widgets.deck_row import CARD_ROLE, QUANTITY_ROLE, DeckRowDelegate
 from hearthforge.ui.widgets.mana_curve import ManaCurve
 
@@ -34,6 +37,11 @@ CLASS_TAB_ORDER = (
     "DEATHKNIGHT", "DEMONHUNTER", "DRUID", "HUNTER", "MAGE", "PALADIN",
     "PRIEST", "ROGUE", "SHAMAN", "WARLOCK", "WARRIOR", "NEUTRAL",
 )
+
+
+@lru_cache(maxsize=16384)
+def _card_has_art(card_id: str) -> bool:
+    return art_file(card_id).is_file()
 
 
 class PageTurnZone(QPushButton):
@@ -170,6 +178,7 @@ class DeckbuilderView(QWidget):
         self.scroll.setObjectName("collectionScroll")
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll.viewport().setAcceptDrops(True)
         self.grid_host = QWidget()
         self.grid_host.setObjectName("collectionGrid")
         self.grid = QGridLayout(self.grid_host)
@@ -200,6 +209,8 @@ class DeckbuilderView(QWidget):
         self.library.installEventFilter(self)
         self.scroll.viewport().installEventFilter(self)
         root.addWidget(self._build_panel())
+        self.deck_pages.currentChanged.connect(self._sync_card_interactions)
+        self._sync_card_interactions(self.deck_pages.currentIndex())
 
         self.tabs.currentChanged.connect(self._collection_tab_changed)
         self.tabs.tabBarClicked.connect(self._collection_tab_clicked)
@@ -212,8 +223,10 @@ class DeckbuilderView(QWidget):
 
     def _build_panel(self) -> QFrame:
         panel = DeckDropPanel()
+        self.deck_panel = panel
         panel.setObjectName("deckPanel")
         panel.card_dropped.connect(self._receive_card)
+        panel.deck_card_dropped.connect(self._remove_one_card_id)
         panel.setFixedWidth(285)
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(13, 13, 13, 13)
@@ -291,15 +304,15 @@ class DeckbuilderView(QWidget):
         details.toggled.connect(self.deck_details.setVisible)
         self.deck_details.hide()
         layout.addWidget(self.deck_details)
-        self.deck_list = QListWidget()
+        self.deck_list = DeckCardListWidget()
         self.deck_list.setItemDelegate(DeckRowDelegate(self.deck_list))
         self.deck_list.setUniformItemSizes(True)
         self.deck_list.setMouseTracking(True)
         self.deck_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.deck_list.setAcceptDrops(False)
-        self.deck_list.viewport().setAcceptDrops(False)
         self.deck_list.itemClicked.connect(self._preview_deck_card)
         self.deck_list.itemActivated.connect(self._preview_deck_card)
+        self.deck_list.right_clicked.connect(self._remove_card)
+        self.deck_list.card_dropped.connect(self._receive_card)
         remove = QShortcut(QKeySequence(Qt.Key.Key_Delete), self.deck_list)
         remove.setContext(Qt.ShortcutContext.WidgetShortcut)
         remove.activated.connect(self._remove_selected_card)
@@ -374,6 +387,7 @@ class DeckbuilderView(QWidget):
         return picker
 
     def reload_collection(self) -> None:
+        _card_has_art.cache_clear()
         self._refresh_saved()
         self.cards = {
             card.id: card for card in self.db.all_cards().values() if _playable(card)
@@ -391,7 +405,12 @@ class DeckbuilderView(QWidget):
         self.preferred_styles = {}
         for group, variants in self.card_groups.items():
             configured = self.db.get_setting(f"preferred_card_style.{group}")
-            self.preferred_styles[group] = configured if any(card.id == configured for card in variants) else variants[0].id
+            configured_card = next((card for card in variants if card.id == configured), None)
+            available = next((card for card in variants if _card_has_art(card.id)), None)
+            self.preferred_styles[group] = (
+                configured_card.id if configured_card and _card_has_art(configured_card.id)
+                else available.id if available else variants[0].id
+            )
         self._set_class_tabs_restricted(None)
         self.show_all_classes = True
         self.apply_filters()
@@ -429,6 +448,24 @@ class DeckbuilderView(QWidget):
         self._render_page(reset_scroll=True)
 
     def eventFilter(self, watched, event) -> bool:
+        if watched is self.scroll.viewport():
+            mime = event.mimeData() if hasattr(event, "mimeData") else None
+            if event.type() in (QEvent.Type.DragEnter, QEvent.Type.DragMove) and mime is not None:
+                if mime.hasFormat(DECK_CARD_MIME):
+                    event.setDropAction(Qt.DropAction.MoveAction)
+                    event.accept()
+                    return True
+            elif event.type() == QEvent.Type.Drop and mime is not None and mime.hasFormat(DECK_CARD_MIME):
+                raw = bytes(mime.data(DECK_CARD_MIME))
+                try:
+                    card_id = raw.decode("utf-8")
+                except UnicodeDecodeError:
+                    event.ignore()
+                    return True
+                self._remove_one_card_id(card_id)
+                event.setDropAction(Qt.DropAction.MoveAction)
+                event.accept()
+                return True
         if event.type() == QEvent.Type.Resize:
             if watched is self.book:
                 self._position_page_zones()
@@ -454,8 +491,10 @@ class DeckbuilderView(QWidget):
         vertical = self.grid.verticalSpacing()
         width = viewport.width() - margins.left() - margins.right()
         height = viewport.height() - margins.top() - margins.bottom()
-        columns = min(4, max(1, (width + horizontal) // (105 + horizontal)))
-        rows = 2 if height >= 245 else 1
+        min_card_width = 175
+        min_stack_height = 238
+        columns = min(6, max(1, (width + horizontal) // (min_card_width + horizontal)))
+        rows = max(1, min(3, (height + vertical) // (min_stack_height + vertical)))
         cell = QSize(max(78, (width + horizontal) // columns - horizontal),
                      max(110, (height + vertical) // rows - vertical - 18))
         size = tile.scaled(cell.boundedTo(tile), Qt.AspectRatioMode.KeepAspectRatio)
@@ -496,14 +535,17 @@ class DeckbuilderView(QWidget):
         self.preview.fit_to_builder(self.width())
         group = self.group_for_card.get(card.id, card_group_id(card))
         variants = self.card_groups.get(group, [card])
-        preferred = self.preferred_styles.get(group, card.id)
-        selected = self.cards.get(preferred, card)
-        self.preview.show_card(selected, variants, preferred)
+        selected = self._preferred_card(group)
+        available_styles = [variant for variant in variants if _card_has_art(variant.id)]
+        self.preview.show_card(selected, available_styles or variants, selected.id)
 
     def _preferred_card(self, group: str) -> Card:
         preferred = self.preferred_styles.get(group)
         variants = self.card_groups[group]
-        return next((card for card in variants if card.id == preferred), variants[0])
+        selected = next((card for card in variants if card.id == preferred), None)
+        if selected is not None and _card_has_art(selected.id):
+            return selected
+        return next((card for card in variants if _card_has_art(card.id)), selected or variants[0])
 
     def _set_preferred_style(self, card_id: str) -> None:
         group = self.group_for_card.get(card_id)
@@ -524,10 +566,21 @@ class DeckbuilderView(QWidget):
             self._show_preview(card)
 
     def _receive_card(self, card_id: str) -> None:
+        if self.deck_pages.currentIndex() != 1:
+            return
         card = self.cards.get(card_id)
         if card is not None:
-            self.deck_pages.setCurrentIndex(1)
             self.add_card(card)
+
+    def _sync_card_interactions(self, page: int) -> None:
+        enabled = page == 1
+        if hasattr(self, "deck_panel"):
+            self.deck_panel.set_deck_interactions_enabled(enabled)
+        for index in range(self.grid.count()):
+            widget = self.grid.itemAt(index).widget()
+            tile = getattr(widget, "card_tile", None)
+            if tile is not None:
+                tile.set_deck_interactions_enabled(enabled)
 
     def _change_page(self, delta: int) -> None:
         page_count = (len(self.filtered) + self.page_size - 1) // self.page_size if self.page_size else 0
@@ -551,8 +604,11 @@ class DeckbuilderView(QWidget):
             group = self.group_for_card[card.id]
             variants = self.card_groups[group]
             tile.set_deck_quantity(entries[group], card_group_limit(variants))
+            tile.set_deck_interactions_enabled(self.deck_pages.currentIndex() == 1)
             tile.setToolTip(f"{card.name} · {len(variants)} impressions identiques, styles sélectionnables")
             tile.clicked.connect(lambda _checked=False, entry=card: self._show_preview(entry))
+            tile.right_clicked.connect(self._receive_card)
+            tile.deck_card_dropped.connect(self._remove_one_card_id)
             row, column = divmod(index, self.columns)
             stack = CardStackWidget(tile, len(variants))
             self.grid.addWidget(stack, row, column)
@@ -631,6 +687,16 @@ class DeckbuilderView(QWidget):
                           if self.group_for_card.get(self.card_ids[index]) == group), None)
             if index is not None:
                 self.card_ids.pop(index)
+        self.status.clear()
+        self._update_deck()
+
+    def _remove_one_card_id(self, card_id: str) -> None:
+        group = self.group_for_card.get(card_id, card_id)
+        index = next((index for index in range(len(self.card_ids) - 1, -1, -1)
+                      if self.group_for_card.get(self.card_ids[index], self.card_ids[index]) == group), None)
+        if index is None:
+            return
+        self.card_ids.pop(index)
         self.status.clear()
         self._update_deck()
 

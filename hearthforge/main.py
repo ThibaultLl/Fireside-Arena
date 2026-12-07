@@ -25,7 +25,7 @@ async def run_app(app: QApplication) -> None:
     try:
         window = MainWindow(database)
         window.setWindowIcon(app.windowIcon())
-        window.showFullScreen()
+        window.showMaximized()
         window.sync_view.start_automatically()
         try:
             await closed.wait()
@@ -39,10 +39,10 @@ def main() -> None:
     if sys.platform == "win32":
         from ctypes import windll
 
-        windll.shell32.SetCurrentProcessExplicitAppUserModelID("TaverneArcane.HearthForge")
+        windll.shell32.SetCurrentProcessExplicitAppUserModelID("FiresideArena")
     app = QApplication(sys.argv)
-    app.setApplicationName("HearthForge")
-    app.setWindowIcon(QIcon(str(Path(__file__).with_name("ui") / "assets" / "hearthforge.ico")))
+    app.setApplicationName("Fireside Arena")
+    app.setWindowIcon(QIcon(str(Path(__file__).with_name("ui") / "assets" / "fireside-arena.ico")))
     with QEventLoop(app) as loop:
         asyncio.set_event_loop(loop)
         try:

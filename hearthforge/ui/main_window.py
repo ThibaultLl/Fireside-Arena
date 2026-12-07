@@ -3,10 +3,11 @@
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QButtonGroup, QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QFrame,
-    QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton, QSpinBox,
+    QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QFrame,
+    QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
+    QMessageBox, QPushButton, QSpinBox,
     QStackedWidget, QVBoxLayout, QWidget,
 )
 
@@ -19,12 +20,19 @@ from hearthforge.ui.views.deckbuilder_view import DeckbuilderView
 from hearthforge.ui.views.lobby_view import LobbyView
 from hearthforge.ui.views.sync_view import SyncView
 
+PAGE_HOME = 0
+PAGE_PLAY = 1
+PAGE_COLLECTION = 2
+PAGE_DUEL = 3
+PAGE_SYNC = 4
+PAGE_CATALOG = 5
+
 
 class MainWindow(QMainWindow):
     def __init__(self, database: Database) -> None:
         super().__init__()
         self.db = database
-        self.setWindowTitle("Fireside Arena · HearthForge")
+        self.setWindowTitle("Fireside Arena")
         self.resize(1320, 850)
         self.setMinimumSize(980, 600)
         self._fullscreen_shortcut = QShortcut(QKeySequence(Qt.Key.Key_F11), self)
@@ -32,13 +40,8 @@ class MainWindow(QMainWindow):
         self._fullscreen_shortcut.activated.connect(self._toggle_fullscreen)
         stylesheet = Path(__file__).with_name("styles.qss").read_text(encoding="utf-8-sig")
         self.setStyleSheet(stylesheet)
-        container = QWidget()
-        layout = QHBoxLayout(container)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-        self.setCentralWidget(container)
-
         self.pages = QStackedWidget()
+        self.setCentralWidget(self.pages)
         self.deckbuilder = DeckbuilderView(database)
         self.sync_view = SyncView(database)
         self.lobby = LobbyView(database)
@@ -52,66 +55,144 @@ class MainWindow(QMainWindow):
         self.session_page.leave.connect(self._leave_board)
         self.duel = DuelSession(database, self.lobby.node, self.session_page)
         self.sync_view.sync.finished.connect(self._refresh_collection)
-        layout.addWidget(self._sidebar())
-        layout.addWidget(self.pages, 1)
-        self._show_page(0)
+        self.network = QLabel("P2P · Hors ligne")
+        self.network.setObjectName("homeNetwork")
+        self.current_page = PAGE_HOME
+        self.page_shells = {
+            PAGE_HOME: self._home_page(),
+            PAGE_PLAY: self._page_shell("Jouer", self.lobby),
+            PAGE_COLLECTION: self._page_shell("Collection", self.deckbuilder),
+            PAGE_DUEL: self._page_shell("Duel", self.session_page, self._leave_board),
+            PAGE_SYNC: self._page_shell("Synchronisation", self.sync_view),
+            PAGE_CATALOG: self._page_shell("Plateau libre", self.card_board),
+        }
+        for page in self.page_shells.values():
+            self.pages.addWidget(page)
+        self._show_page(PAGE_HOME)
 
     def _toggle_fullscreen(self) -> None:
         if self.isFullScreen():
-            self.showNormal()
+            self.showMaximized()
         else:
             self.showFullScreen()
 
-    def _sidebar(self) -> QFrame:
-        sidebar = QFrame()
-        sidebar.setObjectName("sidebar")
-        sidebar.setFixedWidth(174)
-        layout = QVBoxLayout(sidebar)
-        layout.setContentsMargins(12, 20, 12, 18)
-        brand = QLabel("TAVERNE\nARCANE")
-        brand.setObjectName("brand")
-        layout.addWidget(brand)
-        layout.addSpacing(14)
+    def _home_page(self) -> QWidget:
+        home = QWidget()
+        home.setObjectName("homeHub")
+        layout = QVBoxLayout(home)
+        layout.setContentsMargins(28, 24, 28, 22)
+        layout.addStretch(1)
 
-        self.navigation = QButtonGroup(self)
-        self.navigation.idClicked.connect(self._show_page)
-        for label, page in (
-            ("Accueil", self.lobby),
-            ("Collection", self.deckbuilder),
-            ("Plateau", self.session_page),
-            ("Synchro", self.sync_view),
-        ):
-            index = self.pages.addWidget(page)
-            button = QPushButton(label)
-            button.setProperty("nav", True)
-            button.setCheckable(True)
-            self.navigation.addButton(button, index)
-            layout.addWidget(button)
-        self.pages.addWidget(self.card_board)
-        self.navigation.button(2).setToolTip("Jouer un duel ou consulter les cartes du catalogue")
+        menu = QFrame()
+        menu.setObjectName("homeMenu")
+        menu.setMaximumWidth(760)
+        menu_layout = QVBoxLayout(menu)
+        menu_layout.setContentsMargins(34, 24, 34, 24)
+        menu_layout.setSpacing(12)
+        menu_layout.setAlignment(Qt.AlignmentFlag.AlignHCenter)
 
-        layout.addStretch()
-        network = self.network = QLabel("P2P · Hors ligne")
-        network.setObjectName("hint")
-        layout.addWidget(network)
+        branding = QHBoxLayout()
+        branding.setSpacing(14)
+        logo = QLabel()
+        logo.setAccessibleName("Logo Fireside Arena")
+        logo.setFixedSize(70, 70)
+        logo.setPixmap(QIcon(str(Path(__file__).with_name("assets") / "fireside-arena.ico"))
+                       .pixmap(70, 70))
+        branding.addWidget(logo)
+        title = QLabel("Fireside Arena")
+        title.setObjectName("homeTitle")
+        glow = QGraphicsDropShadowEffect(title)
+        glow.setBlurRadius(14)
+        glow.setOffset(0, 2)
+        glow.setColor(QColor("#c37a20"))
+        title.setGraphicsEffect(glow)
+        branding.addWidget(title)
+        branding.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        menu_layout.addLayout(branding)
+
+        subtitle = QLabel("Entre dans l’auberge et choisis ta prochaine aventure")
+        subtitle.setObjectName("homeSubtitle")
+        subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        menu_layout.addWidget(subtitle)
+        menu_layout.addSpacing(8)
+
+        actions = (
+            ("Jouer", "Solo contre l’IA · héberger · rejoindre", PAGE_PLAY),
+            ("Collection", "Construire tes decks et parcourir tes cartes", PAGE_COLLECTION),
+            ("Plateau libre", "Essayer des cartes sur le plateau", PAGE_CATALOG),
+            ("Synchronisation", "Mettre à jour le catalogue de cartes", PAGE_SYNC),
+        )
+        for label, detail, page in actions:
+            button = QPushButton()
+            button.setObjectName("homeAction")
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setAccessibleName(label)
+            button.clicked.connect(lambda _checked=False, target=page: self._show_page(target))
+            action_layout = QVBoxLayout(button)
+            action_layout.setContentsMargins(14, 6, 14, 6)
+            action_layout.setSpacing(1)
+            action_title = QLabel(label)
+            action_title.setObjectName("homeActionTitle")
+            action_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            action_detail = QLabel(detail)
+            action_detail.setObjectName("homeActionDetail")
+            action_detail.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            action_layout.addWidget(action_title)
+            action_layout.addWidget(action_detail)
+            menu_layout.addWidget(button)
+
+        layout.addWidget(menu, 0, Qt.AlignmentFlag.AlignHCenter)
+        layout.addStretch(1)
+        footer = QHBoxLayout()
+        self.network.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        footer.addWidget(self.network, 1)
         settings = QPushButton("Paramètres")
+        settings.setObjectName("homeSettings")
         settings.clicked.connect(self._settings)
-        layout.addWidget(settings)
-        return sidebar
+        footer.addWidget(settings)
+        layout.addLayout(footer)
+        return home
+
+    def _page_shell(self, title: str, content: QWidget, back_handler=None) -> QWidget:
+        shell = QWidget()
+        shell.setObjectName("viewShell")
+        layout = QVBoxLayout(shell)
+        layout.setContentsMargins(18, 12, 18, 16)
+        layout.setSpacing(10)
+        header = QFrame()
+        header.setObjectName("viewHeader")
+        header_layout = QHBoxLayout(header)
+        header_layout.setContentsMargins(10, 4, 14, 4)
+        back = QPushButton("‹ Accueil")
+        back.setObjectName("viewBack")
+        back.clicked.connect(back_handler or self._return_home)
+        header_layout.addWidget(back)
+        heading = QLabel(title)
+        heading.setObjectName("viewTitle")
+        heading.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        header_layout.addWidget(heading, 1)
+        header_layout.addSpacing(back.sizeHint().width())
+        layout.addWidget(header)
+        layout.addWidget(content, 1)
+        return shell
 
     def _show_page(self, index: int) -> None:
-        if self.pages.currentWidget() is self.deckbuilder and index != 1:
+        if self.current_page == PAGE_COLLECTION and index != PAGE_COLLECTION:
+            if not self.deckbuilder.confirm_discard():
+                return
             self.deckbuilder.show_collection_overview()
-        self.navigation.button(index).setChecked(True)
-        if index == 2 and not self.duel.solo and self.peer_phase != "connected":
-            self.pages.setCurrentWidget(self.card_board)
+        self.current_page = index
+        self.pages.setCurrentWidget(self.page_shells[index])
+        if index == PAGE_CATALOG:
             self.card_board.reload_collection()
             return
-        self.pages.setCurrentIndex(index)
-        if index == 0:
+        if index == PAGE_PLAY:
             self.lobby.refresh()
-        if index == 1:
+        if index == PAGE_COLLECTION:
             self.deckbuilder.reload_collection()
+
+    def _return_home(self) -> None:
+        self._show_page(PAGE_HOME)
 
     def _show_solo(self, deck: int | str | None) -> None:
         if not self.duel.solo:
@@ -136,7 +217,7 @@ class MainWindow(QMainWindow):
                 return
             self.lobby.set_solo_active(True)
             self.network.setText("Solo · Contre l’IA")
-        self._show_page(2)
+        self._show_page(PAGE_DUEL)
 
     def _leave_board(self) -> None:
         if not self.duel.solo:
@@ -145,7 +226,7 @@ class MainWindow(QMainWindow):
         self.duel.leave_solo()
         self.lobby.set_solo_active(False)
         self.network.setText("P2P · Hors ligne")
-        self._show_page(0)
+        self._show_page(PAGE_PLAY)
 
     def _session_changed(self, phase: str, detail: str) -> None:
         labels = {"offline": "Hors ligne", "listening": "En écoute", "connected": "Connecté"}
@@ -153,14 +234,14 @@ class MainWindow(QMainWindow):
         self.peer_phase = phase
         self.duel.update_status(phase, detail)
         if phase == "connected":
-            self._show_page(2)
-        elif self.pages.currentWidget() is self.session_page:
-            self._show_page(0)
+            self._show_page(PAGE_DUEL)
+        elif self.current_page == PAGE_DUEL:
+            self._show_page(PAGE_PLAY)
 
     def _refresh_collection(self) -> None:
-        if self.pages.currentWidget() is self.deckbuilder:
+        if self.current_page == PAGE_COLLECTION:
             self.deckbuilder.reload_collection()
-        elif self.pages.currentWidget() is self.card_board:
+        elif self.current_page == PAGE_CATALOG:
             self.card_board.reload_collection()
 
     def _settings(self) -> None:
