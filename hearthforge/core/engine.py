@@ -405,7 +405,8 @@ class DuelEngine:
         self.cards = dict(cards)
         self.summon_pools = dict(summon_pools or {})
         if hearthstone:
-            self.cards[COIN] = DuelCard("La Pièce", 0, "Donne 1 mana pour ce tour.", effect="coin")
+            self.cards[COIN] = DuelCard("La Pièce", 0, "Donne 1 mana pour ce tour.", effect="coin",
+                                        art_id="GAME_005")
             self.cards["JAIL_443t"] = DuelCard(
                 "Plaie", 1, "Se lance quand piochée. Inflige 2 dégâts à votre héros.",
                 effect="catalog_spell", spell=Spell("blight_damage", 2),

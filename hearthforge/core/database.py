@@ -60,7 +60,11 @@ CREATE INDEX IF NOT EXISTS idx_cards_cost ON cards(cost);
 
 
 def art_file(card_id: str) -> Path:
-    return ART_DIR / f"{card_id}.png"
+    direct = ART_DIR / f"{card_id}.png"
+    if direct.is_file() or not card_id.startswith("CORE_"):
+        return direct
+    original = ART_DIR / f"{card_id.removeprefix('CORE_')}.png"
+    return original if original.is_file() else direct
 
 
 def ensure_dirs() -> None:

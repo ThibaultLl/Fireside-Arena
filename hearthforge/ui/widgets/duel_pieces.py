@@ -47,6 +47,54 @@ ART = {
     "PRIEST": ("HERO_09", "hero"),
     "DEMONHUNTER": ("HERO_10", "hero"),
     "DEATHKNIGHT": ("HERO_11", "hero"),
+    # Generated cards use Hearthstone's source art where the token itself has
+    # no standalone render in the local catalogue.
+    "duel_coin": ("GAME_005", "spell"),
+    "duel_rush_elemental": ("UNG_809t1", "unit"),
+    "duel_rush_hyena": ("EX1_531", "unit"),
+    "duel_squirrel": ("SW_439", "unit"),
+    "duel_sandscale_dragon": ("CATA_210t", "unit"),
+    "duel_risen_footman": ("FP1_012t", "unit"),
+    "duel_recruit": ("CFM_905", "unit"),
+    "duel_ghoul": ("FP1_024", "unit"),
+    "duel_stone_totem": ("CORE_EX1_575", "unit"),
+    "duel_searing_totem": ("CORE_CS2_042", "unit"),
+    "duel_healing_totem": ("CORE_EX1_575", "unit"),
+    "duel_strength_totem": ("CORE_EX1_575", "unit"),
+    "duel_infernal": ("CS2_064", "unit"),
+    "duel_sapling": ("TOY_802", "unit"),
+    "duel_panther": ("EX1_017", "unit"),
+    "duel_treant": ("CATA_131", "unit"),
+    "duel_wolf": ("AV_211", "unit"),
+    "duel_falcon": ("CS2_169", "unit"),
+    "duel_ant": ("SW_439", "unit"),
+    "duel_time_dragon": ("CATA_210t", "unit"),
+    "duel_vanir_soldier": ("TLC_468t2", "unit"),
+    "duel_sea_naga": ("TSC_017", "unit"),
+    "duel_illidari": ("BT_814", "unit"),
+    "duel_raging_felfiend": ("BT_202", "unit"),
+    "duel_outcast_raptor": ("CS2_172", "unit"),
+    "duel_relic_spirit": ("CFM_715", "unit"),
+    "duel_rush_felclaw": ("BT_814", "unit"),
+    "duel_murloc": ("EX1_506", "unit"),
+    "duel_murloc_scout": ("EX1_506", "unit"),
+    "duel_bonus_murloc": ("EX1_506", "unit"),
+    "duel_rush_murloc": ("EX1_506", "unit"),
+    "duel_crackling_ember": ("CORE_CS2_042", "unit"),
+    # These three recent uncollectible renders are not bundled in the local
+    # art cache yet; use related demon/beast artwork until they are available.
+    "TLC_446t2": ("BT_202", "unit"),
+    "TLC_446t3": ("CS2_172", "unit"),
+    "TLC_446t4": ("BT_814", "unit"),
+    "duel_barnabus": ("UNG_915", "unit"),
+    "duel_carnassa": ("UNG_920", "unit"),
+    "duel_amara": ("UNG_954t1", "unit"),
+    "duel_time_warp": ("UNG_028t", "spell"),
+    "duel_megafin": ("UNG_937", "unit"),
+    "duel_nether_portal": ("UNG_829t1", "spell"),
+    "duel_sulfuras": ("UNG_934t1", "unit"),
+    "duel_galvadon": ("UNG_952", "unit"),
+    "duel_crystal_core": ("UNG_067t1", "spell"),
 }
 CROPS = {
     "unit": (.26, .12, .48, .34),
@@ -58,6 +106,18 @@ CROPS = {
 @lru_cache(maxsize=32)
 def _load_art(path: str) -> QPixmap:
     return QPixmap(path)
+
+
+def _art_path(card_id: str) -> str:
+    """Resolve direct art and Core reprints whose original render is cached."""
+    direct = art_file(card_id)
+    if direct.is_file():
+        return str(direct)
+    if card_id.startswith("CORE_"):
+        original = art_file(card_id.removeprefix("CORE_"))
+        if original.is_file():
+            return str(original)
+    return str(direct)
 
 
 def panel(painter: QPainter, rect: QRectF, fill, border: str, radius: float = 8, width: float = 1) -> None:
@@ -113,21 +173,8 @@ def portrait(
     painter.save()
     painter.setClipPath(path)
     painter.fillRect(rect, QColor("#24383b"))
-    if key == "duel_coin":
-        coin = QRectF(rect.center().x() - rect.width() * .34, rect.center().y() - rect.height() * .34,
-                      rect.width() * .68, rect.height() * .68)
-        painter.setBrush(QColor("#d49a37"))
-        painter.setPen(QPen(QColor("#ffe7a0"), max(1.5, width)))
-        painter.drawEllipse(coin)
-        painter.setBrush(QColor("#176da3"))
-        painter.setPen(QPen(QColor("#84d9ff"), max(1.2, width * .7)))
-        painter.drawEllipse(coin.adjusted(coin.width() * .2, coin.height() * .2,
-                                          -coin.width() * .2, -coin.height() * .2))
-        lettering(painter, coin, "1", max(14, int(rect.height() * .38)), "#fff1c2", serif=True)
-        art = QPixmap()
-    else:
-        file = art_file(card_id)
-        art = _load_art(str(file)) if file.is_file() else QPixmap()
+    art_id = card_id if art_file(card_id).is_file() else ART.get(card_id, (card_id, "unit"))[0]
+    art = _load_art(_art_path(art_id))
     if not art.isNull():
         x, y, w, h = CROPS[category]
         source = QRectF(x * art.width(), y * art.height(), w * art.width(), h * art.height())
@@ -141,14 +188,13 @@ def portrait(
             source.adjust(0, (source.height() - crop) / 2, 0, -(source.height() - crop) / 2)
         painter.drawPixmap(rect, art, source)
     else:
-        if key != "duel_coin":
-            # A consistent illustrated fallback for generated cards without catalogue art.
-            painter.setBrush(QColor("#30485a"))
-            painter.setPen(QPen(QColor("#c59652"), 2))
-            painter.drawEllipse(rect.adjusted(rect.width() * .18, rect.height() * .14,
-                                              -rect.width() * .18, -rect.height() * .14))
-            lettering(painter, rect, CARDS[key].name[:1] if key in CARDS else key[:1],
-                      max(20, int(rect.height() * .42)), GOLD, serif=True)
+        # A consistent illustrated fallback for generated cards without catalogue art.
+        painter.setBrush(QColor("#30485a"))
+        painter.setPen(QPen(QColor("#c59652"), 2))
+        painter.drawEllipse(rect.adjusted(rect.width() * .18, rect.height() * .14,
+                                          -rect.width() * .18, -rect.height() * .14))
+        lettering(painter, rect, CARDS[key].name[:1] if key in CARDS else key[:1],
+                  max(20, int(rect.height() * .42)), GOLD, serif=True)
     painter.restore()
     painter.setBrush(Qt.BrushStyle.NoBrush)
     painter.setPen(QPen(QColor(border), width))
@@ -193,9 +239,12 @@ class HandCard(QAbstractButton):
         self.setAccessibleName(f"{card.name}, {stats}")
         description = f"Temporaire · {card.description}" if card.temporary else card.description
         self.setToolTip(detail_tooltip(card.name, stats, description))
-        self.art = trim_card_art(_load_art(str(art_file(card_id))))
+        direct_art = _art_path(card_id)
+        self.art = trim_card_art(_load_art(direct_art))
         if self.art.isNull() and card.art_id:
-            self.art = trim_card_art(_load_art(str(art_file(card.art_id))))
+            self.art = trim_card_art(_load_art(_art_path(card.art_id)))
+        if self.art.isNull() and card_id in ART:
+            self.art = trim_card_art(_load_art(_art_path(ART[card_id][0])))
         self.setFixedSize(114, 156)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
