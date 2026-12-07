@@ -1,14 +1,14 @@
 import random
 import unittest
 
-from hearthforge.core.card_effects import PRESETS
+from hearthforge.core.card_effects import CARDS
 from hearthforge.core.engine import BOARD_CAPACITY, DuelEngine, Unit
 
 
 class DuelEngineTest(unittest.TestCase):
     def setUp(self):
         self.engine = DuelEngine(
-            [("Braise", PRESETS["BRAISE"][1]), ("Brume", PRESETS["BRUME"][1])],
+            [("Mage", tuple(CARDS) * 2 + tuple(CARDS)[:6]), ("Chasseur", tuple(CARDS) * 2 + tuple(CARDS)[:6])],
             random.Random(1),
         )
         self.actor = self.engine.active
@@ -106,15 +106,15 @@ class DuelEngineTest(unittest.TestCase):
             self.assertTrue(self.player.board[0].ready)
 
     def test_targeted_power_costs_energy_and_only_works_once_per_turn(self):
-        self.player.crest = "BRAISE"
+        self.player.crest = "MAGE"
         self.player.resolve = 16
         self.rival.board = [Unit("keeper", 2, 1)]
         with self.assertRaises(ValueError):
-            self.act("power", target="hero")
+            self.act("power")
         self.assertEqual(self.player.energy, 3)
         self.act("power", target=0)
         self.assertFalse(self.rival.board)
-        self.assertEqual((self.player.energy, self.player.resolve), (2, 17))
+        self.assertEqual((self.player.energy, self.player.resolve), (1, 16))
         self.assertTrue(self.engine.visible_to(self.actor)["players"][self.actor]["power_used"])
         self.rival.board = [Unit("runner", 2, 1)]
         with self.assertRaises(ValueError):
@@ -125,16 +125,16 @@ class DuelEngineTest(unittest.TestCase):
         self.act("power", target=0)
 
     def test_ward_absorbs_damage_then_expires_on_its_owners_turn(self):
-        self.player.crest = "BRUME"
+        self.player.crest = "WARRIOR"
         self.act("power")
-        self.assertEqual((self.player.energy, self.player.ward), (1, 2))
+        self.assertEqual((self.player.energy, self.player.armor), (1, 2))
         self.act("end")
         other = 1 - self.actor
         self.rival.board = [Unit("watcher", 1, 3, True)]
         self.engine.apply(other, {"kind": "strike", "revision": self.engine.revision, "index": 0, "target": "hero"})
-        self.assertEqual((self.player.resolve, self.player.ward), (20, 1))
+        self.assertEqual((self.player.resolve, self.player.armor), (20, 1))
         self.engine.apply(other, {"kind": "end", "revision": self.engine.revision})
-        self.assertEqual(self.player.ward, 0)
+        self.assertEqual(self.player.armor, 1)
         self.assertFalse(self.player.power_used)
 
     def test_full_hand_discards_the_next_draw(self):

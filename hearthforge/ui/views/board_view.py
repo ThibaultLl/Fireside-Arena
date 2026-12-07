@@ -1,4 +1,4 @@
-"""Plateau illustré du duel original de la Taverne Arcane."""
+"""Plateau standard pour les duels solo et multijoueur."""
 
 from __future__ import annotations
 
@@ -193,7 +193,7 @@ class BoardView(QWidget):
         self.view = BattleView(self.scene)
         self.view.dropped.connect(self._drop)
         self.view.drag_started.connect(self._drag_started)
-        self.view.setAccessibleName("Plateau du duel de la Taverne")
+        self.view.setAccessibleName("Plateau Hearthstone")
         layout.addWidget(self.view, 1)
 
     def reset(self, message: str = "En attente de l’état du duel…") -> None:
@@ -319,7 +319,7 @@ class BoardView(QWidget):
         if winner is not None:
             return "Victoire !" if winner == state["viewer"] else "Défaite."
         turn = "À toi de jouer" if state["active"] == state["viewer"] else "Tour de l’adversaire"
-        return f"Duel de la Taverne  ·  {turn}"
+        return f"Standard  ·  {turn}"
 
     def _render(self) -> None:
         self._clear_pieces()

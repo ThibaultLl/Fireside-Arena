@@ -1,7 +1,9 @@
-"""Fenêtre principale et navigation de la Taverne Arcane."""
+"""Fenêtre principale de Fireside Arena."""
 
 from pathlib import Path
 
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QFrame,
     QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton, QSpinBox,
@@ -22,9 +24,12 @@ class MainWindow(QMainWindow):
     def __init__(self, database: Database) -> None:
         super().__init__()
         self.db = database
-        self.setWindowTitle("Taverne Arcane · HearthForge")
+        self.setWindowTitle("Fireside Arena · HearthForge")
         self.resize(1320, 850)
         self.setMinimumSize(980, 600)
+        self._fullscreen_shortcut = QShortcut(QKeySequence(Qt.Key.Key_F11), self)
+        self._fullscreen_shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
+        self._fullscreen_shortcut.activated.connect(self._toggle_fullscreen)
         stylesheet = Path(__file__).with_name("styles.qss").read_text(encoding="utf-8-sig")
         self.setStyleSheet(stylesheet)
         container = QWidget()
@@ -41,7 +46,7 @@ class MainWindow(QMainWindow):
         self.lobby.solo_requested.connect(self._show_solo)
         self.session_page = BoardView(stylesheet)
         self.card_board = CollectionBoard(database)
-        self.card_board.solo_requested.connect(self.lobby.request_solo)
+        self.card_board.solo_requested.connect(lambda _unused: self.lobby.request_solo_selected())
         self.lobby.solo_available.connect(self.card_board.set_solo_available)
         self.peer_phase = "offline"
         self.session_page.leave.connect(self._leave_board)
@@ -50,6 +55,12 @@ class MainWindow(QMainWindow):
         layout.addWidget(self._sidebar())
         layout.addWidget(self.pages, 1)
         self._show_page(0)
+
+    def _toggle_fullscreen(self) -> None:
+        if self.isFullScreen():
+            self.showNormal()
+        else:
+            self.showFullScreen()
 
     def _sidebar(self) -> QFrame:
         sidebar = QFrame()
@@ -89,6 +100,8 @@ class MainWindow(QMainWindow):
         return sidebar
 
     def _show_page(self, index: int) -> None:
+        if self.pages.currentWidget() is self.deckbuilder and index != 1:
+            self.deckbuilder.show_collection_overview()
         self.navigation.button(index).setChecked(True)
         if index == 2 and not self.duel.solo and self.peer_phase != "connected":
             self.pages.setCurrentWidget(self.card_board)
@@ -102,7 +115,7 @@ class MainWindow(QMainWindow):
 
     def _show_solo(self, deck: int | str | None) -> None:
         if not self.duel.solo:
-            if deck is None:
+            if not isinstance(deck, int):
                 return
             try:
                 self.duel.start_solo(deck)
@@ -111,7 +124,7 @@ class MainWindow(QMainWindow):
                 dialog.setWindowTitle("Effets à intégrer")
                 dialog.setText(str(exc))
                 dialog.setInformativeText(f"{len(exc.names)} cartes distinctes bloquent ce deck. "
-                                          "Tu peux sélectionner Mage · Deck préconstruit pour jouer avec les effets disponibles.")
+                                          "Retire-les ou attends que leurs effets soient pris en charge par le moteur.")
                 dialog.setDetailedText("\n".join(exc.names))
                 dialog.addButton("Fermer", QMessageBox.ButtonRole.RejectRole)
                 dialog.finished.connect(dialog.deleteLater)

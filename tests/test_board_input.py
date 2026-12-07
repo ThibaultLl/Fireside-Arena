@@ -8,7 +8,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMenu
 
-from hearthforge.core.card_effects import CARDS, PRESETS
+from hearthforge.core.card_effects import CARDS
 from hearthforge.core.catalog_duel import catalog_card
 from hearthforge.core.engine import HERO_TARGET, DuelEngine, Unit
 from hearthforge.core.models import Card
@@ -16,6 +16,8 @@ from hearthforge.ui.views.board_view import BoardView
 
 
 class BoardInputTest(unittest.TestCase):
+    DECK = tuple(CARDS) * 2 + tuple(CARDS)[:6]
+
     def test_disguised_card_drop_on_enemy_board_submits_its_position(self):
         operator = Card("CAP_004", "Opérateur déguisé", "ROGUE", 1, 4, 2, "MINION", "EPIC",
                         "Peut être jouée des deux côtés.\nRuée\n"
@@ -50,7 +52,7 @@ class BoardInputTest(unittest.TestCase):
 
     def state(self):
         engine = DuelEngine(
-            [("Braise", PRESETS["BRAISE"][1]), ("Brume", PRESETS["BRUME"][1])],
+            [("Mage", self.DECK), ("Chasseur", self.DECK)],
             random.Random(1),
         )
         return engine.visible_to(engine.active)
@@ -87,7 +89,7 @@ class BoardInputTest(unittest.TestCase):
 
     def test_drag_inserts_minion_between_existing_units(self):
         engine = DuelEngine(
-            [("Braise", PRESETS["BRAISE"][1]), ("Brume", PRESETS["BRUME"][1])],
+            [("Mage", self.DECK), ("Chasseur", self.DECK)],
             random.Random(1),
         )
         player = engine.players[engine.active]
@@ -109,7 +111,7 @@ class BoardInputTest(unittest.TestCase):
 
     def test_drag_hero_portrait_spends_weapon_durability(self):
         engine = DuelEngine(
-            [("Braise", PRESETS["BRAISE"][1]), ("Brume", PRESETS["BRUME"][1])],
+            [("Mage", self.DECK), ("Chasseur", self.DECK)],
             random.Random(1),
         )
         player, opponent = engine.players

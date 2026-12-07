@@ -2,7 +2,7 @@ import random
 import unittest
 from unittest.mock import patch
 
-from hearthforge.core.card_effects import CARDS, CLASS_TOKENS, PRESETS, DuelCard
+from hearthforge.core.card_effects import CARDS, CLASS_TOKENS, DuelCard
 from hearthforge.core.catalog_duel import (
     BEAST_DISCOVERY_POOL, CLASS_SPELL_POOL, HOLY_SPELL_POOL, LEGENDARY_BEAST_POOL, LEGENDARY_MINION_POOL,
     NATURE_SPELL_POOL, RANDOM_MINION_POOL, RANDOM_WEAPON_POOL, VOID_DEMON_POOL,
@@ -4046,8 +4046,8 @@ class CatalogDuelTest(unittest.TestCase):
         self.cards = {**CARDS, **CLASS_TOKENS, **{c.id: catalog_card(c) for c in examples}}
         self.engine = DuelEngine(
             [("Joueur", ("damage", "blade", "ETC_449", "EX1_323", "blade") + ("damage",) * 8),
-             ("IA", PRESETS["BRUME"][1])],
-            random.Random(1), crests=("MAGE", "BRUME"), cards=self.cards, energy_limit=10,
+             ("IA", tuple(CARDS) * 2 + tuple(CARDS)[:6])],
+            random.Random(1), crests=("MAGE", "HUNTER"), cards=self.cards, energy_limit=10,
         )
         self.player, self.enemy = self.engine.players
         self.player.hand = ["damage", "blade", "ETC_449", "EX1_323"]
@@ -4233,7 +4233,7 @@ class CatalogDuelTest(unittest.TestCase):
         area = catalog_card(card("area", "SPELL", "Inflige 3 points de dégâts à tous les personnages."))
         cards = {**self.cards, "area": area}
         self.engine = DuelEngine(
-            [("Joueur", ("area",) * 30), ("IA", PRESETS["BRUME"][1])],
+            [("Joueur", ("area",) * 30), ("IA", tuple(CARDS) * 2 + tuple(CARDS)[:6])],
             random.Random(1), crests=("MAGE", "HUNTER"), cards=cards, hearthstone=True,
         )
         self.act("mulligan", indices=[])

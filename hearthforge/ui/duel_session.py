@@ -4,16 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+from dataclasses import fields
 from collections.abc import Coroutine
 from typing import Any
 
-from hearthforge.core.card_effects import CARDS, CLASS_TOKENS, DUEL_RULES, POWERS
-from hearthforge.core.catalog_duel import UnsupportedDeck, catalog_card
+from hearthforge.core.card_effects import CARDS, CLASS_TOKENS, DuelCard, POWERS
+from hearthforge.core.catalog_duel import Spell, UnsupportedDeck, catalog_card
 from hearthforge.core.database import Database
 from hearthforge.core.duel_ai import choose_action
 from hearthforge.core.engine import BOARD_CAPACITY, HAND_LIMIT, HERO_TARGET, MAX_RESOLVE, TURN_ENERGY, DuelEngine
-from hearthforge.core.models import Deck
-from hearthforge.core.solo_decks import CATALOG_STARTER, CATALOG_STARTER_NAME, HUNTER_DECK, MAGE_DECK
+from hearthforge.core.models import CLASS_NAMES, Deck
 from hearthforge.core.solo_readiness import inspect_deck
 from hearthforge.network.p2p_node import PeerNode
 from hearthforge.ui.views.board_view import BoardView
@@ -46,9 +46,126 @@ def _valid_motion(motion: object) -> bool:
     )
 
 
-def _valid_state(state: object) -> bool:
+def _valid_standard_motion(motion: object) -> bool:
+    if motion is None:
+        return True
+    if not isinstance(motion, dict) or not _integer(motion.get("actor"), 0, 1):
+        return False
+    source, target = motion.get("source"), motion.get("target")
+    if (source is None) != (target is None):
+        return False
+    if source is not None and any(
+        slot != HERO_TARGET and not _integer(slot, 0, 6) for slot in (source, target)
+    ):
+        return False
+    deaths = motion.get("deaths", [])
+    return (motion.get("cue") in (None, "provocation") and isinstance(deaths, list) and len(deaths) <= 14
+            and all(isinstance(point, list) and len(point) == 2 and _integer(point[0], 0, 1)
+                    and _integer(point[1], 0, 6) for point in deaths))
+
+
+def _wire_value(value):
+    if isinstance(value, (Spell, DuelCard)):
+        return {"$type": type(value).__name__, **{field.name: _wire_value(getattr(value, field.name))
+                                                  for field in fields(value)}}
+    if isinstance(value, frozenset):
+        return {"$set": [_wire_value(item) for item in value]}
+    if isinstance(value, tuple):
+        return {"$tuple": [_wire_value(item) for item in value]}
+    if isinstance(value, list):
+        return [_wire_value(item) for item in value]
+    if isinstance(value, dict):
+        return {str(key): _wire_value(item) for key, item in value.items()}
+    if value is None or type(value) in {str, int, float, bool}:
+        return value
+    raise ValueError("Une carte créée utilise des données non transmissibles.")
+
+
+def _unwire_value(value):
+    if isinstance(value, list):
+        return [_unwire_value(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    if "$set" in value:
+        return frozenset(_unwire_value(item) for item in value["$set"])
+    if "$tuple" in value:
+        return tuple(_unwire_value(item) for item in value["$tuple"])
+    if value.get("$type") in {"Spell", "DuelCard"}:
+        card_type = Spell if value["$type"] == "Spell" else DuelCard
+        data = {key: _unwire_value(item) for key, item in value.items() if key != "$type"}
+        allowed = {field.name for field in fields(card_type)}
+        if set(data) - allowed:
+            raise ValueError("Une carte créée contient des propriétés inconnues.")
+        return card_type(**data)
+    return {key: _unwire_value(item) for key, item in value.items()}
+
+
+def _state_card_keys(state: dict) -> set[str]:
+    keys = set(state.get("choices", ()))
+    for player in state.get("players", ()):
+        keys.update(player.get("hand", ()))
+        keys.update(player.get("secrets", ()))
+        keys.update(location.get("card", "") for location in player.get("locations", ()))
+        keys.update(unit.get("card", "") for unit in player.get("board", ()))
+    keys.discard("")
+    return keys
+
+
+def _valid_standard_state(state: dict, cards: dict) -> bool:
+    if (state.get("viewer") != 1 or not _integer(state.get("active"), 0, 1)
+            or not _integer(state.get("revision"), 0, 1_000_000)
+            or not _integer(state.get("turn"), 1, 1_000_000)
+            or state.get("board_limit") != 7 or state.get("max_health") != 30
+            or type(state.get("preparing")) is not bool):
+        return False
+    winner = state.get("winner")
+    if winner is not None and not _integer(winner, 0, 1):
+        return False
+    history = state.get("history")
+    players = state.get("players")
+    if (not isinstance(history, list) or len(history) > 15
+            or any(not isinstance(line, str) or len(line) > 230 for line in history)
+            or not isinstance(players, list) or len(players) != 2):
+        return False
+    known = set(cards)
+    for index, player in enumerate(players):
+        if not isinstance(player, dict) or not isinstance(player.get("name"), str) or len(player["name"]) > 40:
+            return False
+        for key, maximum in (("resolve", 100), ("energy", 10), ("remaining", 60), ("hand_count", 10),
+                             ("max_health", 30), ("armor", 1000), ("corpses", 1000)):
+            if not _integer(player.get(key), 0, maximum):
+                return False
+        if player.get("crest") not in CLASS_NAMES or type(player.get("power_used")) is not bool:
+            return False
+        if index == 1:
+            hand = player.get("hand")
+            if not isinstance(hand, list) or len(hand) != player["hand_count"] or any(key not in known for key in hand):
+                return False
+        board = player.get("board")
+        locations = player.get("locations")
+        if not isinstance(board, list) or len(board) > 7 or not isinstance(locations, list) or len(locations) > 7:
+            return False
+        for unit in board:
+            if (not isinstance(unit, dict) or unit.get("card") not in known
+                    or not _integer(unit.get("attack"), 0, 100)
+                    or not _integer(unit.get("health"), 1, 100)
+                    or type(unit.get("ready")) is not bool):
+                return False
+        for location in locations:
+            if (not isinstance(location, dict) or location.get("card") not in known
+                    or not _integer(location.get("durability"), 1, 3)
+                    or type(location.get("ready")) is not bool):
+                return False
+    if not _valid_standard_motion(state.get("motion")):
+        return False
+    return all(isinstance(key, str) and key in known for key in _state_card_keys(state))
+
+
+def _valid_state(state: object, cards: dict | None = None) -> bool:
     if not isinstance(state, dict) or type(state.get("viewer")) is not int or state["viewer"] != 1:
         return False
+    if state.get("hearthstone"):
+        return _valid_standard_state(state, cards or {})
     if not _integer(state.get("active"), 0, 1) or not _integer(state.get("revision"), 0, 1_000_000):
         return False
     if not _integer(state.get("turn"), 1, 1_000_000):
@@ -105,6 +222,7 @@ class DuelSession:
         self.connected = False
         self.solo = False
         self.recorded = False
+        self.catalog = {}
         node.on_message = self._receive
         board.action.connect(self._intent)
 
@@ -112,24 +230,47 @@ class DuelSession:
         self._reset()
         if phase != "connected":
             return
-        if self.node.rules != DUEL_RULES:
-            self.board.reset(f"{detail} · Sélectionne Duel de la Taverne pour jouer sur le plateau.")
-            return
         self.connected = True
+        self.catalog = self.db.all_cards()
         local, peer_offer = self.node.local, self.node.peer_offer
-        if local is not None and peer_offer is not None:
-            self.engine = DuelEngine([
-                (local.profile.name, local.card_ids),
-                (peer_offer.profile.name, peer_offer.card_ids),
-            ], crests=(local.profile.hero_class, peer_offer.profile.hero_class))
+        if self.node.server is not None and local is not None and peer_offer is not None:
+            self.engine = self._create_network_engine(local, peer_offer)
+            self.board.cards = self.engine.cards
             self._publish()
+        else:
+            self.board.cards = dict(CLASS_TOKENS)
+
+    def _create_network_engine(self, local, peer_offer) -> DuelEngine:
+        offers = (local, peer_offer)
+        cards = dict(CLASS_TOKENS)
+        pools: dict[object, list[str]] = {}
+        for seat, offer in enumerate(offers):
+            deck = Deck(0, offer.profile.name, offer.profile.hero_class, list(offer.card_ids))
+            parsed, issues, deck_pools = inspect_deck(deck, self.catalog)
+            if issues:
+                names = [f"{self.catalog[key].name if key in self.catalog else key} ({key}) — {issue}"
+                         for key, issue in issues.items()]
+                raise UnsupportedDeck(names)
+            cards.update(parsed)
+            for group, keys in deck_pools.items():
+                bucket = pools.setdefault(group, [])
+                for key in keys:
+                    if key not in cards and key in self.catalog:
+                        cards[key] = catalog_card(self.catalog[key])
+                    if key in cards and key not in bucket:
+                        bucket.append(key)
+        return DuelEngine(
+            [(offer.profile.name, offer.card_ids) for offer in offers],
+            crests=tuple(offer.profile.hero_class for offer in offers), cards=cards,
+            hearthstone=True, summon_pools={group: tuple(keys) for group, keys in pools.items()},
+        )
 
     def start_solo(self, deck_id: int | str) -> None:
-        deck = (Deck(0, CATALOG_STARTER_NAME, "MAGE", list(MAGE_DECK))
-                if deck_id == CATALOG_STARTER else self.db.get_deck(deck_id))
+        deck = self.db.get_deck(deck_id) if isinstance(deck_id, int) else None
         if deck is None:
             raise ValueError("Ce deck est introuvable.")
         catalog = self.db.all_cards()
+        self.catalog = catalog
         player_cards, issues, summon_pools = inspect_deck(deck, catalog)
         if "deck" in issues:
             raise ValueError(issues["deck"])
@@ -138,20 +279,37 @@ class DuelSession:
                 f"{catalog[key].name if key in catalog else key} ({key}) — {issue}"
                 for key, issue in issues.items()
             ])
-        cards = {**CLASS_TOKENS, **player_cards}
-        for key in dict.fromkeys(HUNTER_DECK):
-            if key not in catalog:
-                raise ValueError(f"Carte du deck IA introuvable : {key}. Synchronise la collection.")
-            if key not in cards:
-                cards[key] = catalog_card(catalog[key])
+        defaults = self.db.default_decks()
+        candidates = [self.db.get_deck(deck_id) for deck_id in defaults.values()]
+        candidates = [candidate for candidate in candidates if candidate is not None and candidate.id != deck.id]
+        candidates.sort(key=lambda candidate: candidate.hero_class == deck.hero_class)
+        ai_deck = None
+        ai_cards = {}
+        ai_pools = {}
+        blockers = []
+        for candidate in candidates:
+            parsed, issues, pools = inspect_deck(candidate, catalog)
+            if not issues:
+                ai_deck, ai_cards, ai_pools = candidate, parsed, pools
+                break
+            blockers.extend(f"{catalog[key].name if key in catalog else key} ({key}) — {issue}"
+                            for key, issue in issues.items())
+        if ai_deck is None:
+            if blockers:
+                raise UnsupportedDeck(list(dict.fromkeys(blockers)))
+            raise ValueError("Aucun deck préconstruit disponible pour l’IA.")
+        cards = {**CLASS_TOKENS, **player_cards, **ai_cards}
+        for group, keys in ai_pools.items():
+            summon_pools[group] = tuple(dict.fromkeys((*summon_pools.get(group, ()), *keys)))
 
         self._reset()
         player_name = (self.db.get_setting("nickname").strip() or "Voyageur")[:40]
         self.solo = True
         self.engine = DuelEngine([
             (player_name, tuple(deck.card_ids)),
-            ("IA", HUNTER_DECK),
-        ], crests=(deck.hero_class, "HUNTER"), cards=cards, hearthstone=True, summon_pools=summon_pools)
+            ("IA", tuple(ai_deck.card_ids)),
+        ], crests=(deck.hero_class, ai_deck.hero_class), cards=cards, hearthstone=True,
+            summon_pools=summon_pools)
         self.board.cards = self.engine.cards
         engine = self.engine
         opening = engine.visible_to(1)["players"][1]["hand"]
@@ -206,7 +364,12 @@ class DuelSession:
             self._apply(1, payload)
         elif kind == "STATE" and self.engine is None:
             state = payload.get("board")
-            if not _valid_state(state):
+            try:
+                self._hydrate_state_cards(state, payload.get("cards", {}))
+            except (TypeError, ValueError, KeyError):
+                self.board.show_error("L’hôte a envoyé des cartes inconnues ou invalides.")
+                return
+            if not _valid_state(state, self.board.cards):
                 self.board.show_error("L’hôte a envoyé un état de duel invalide.")
                 return
             if self.board.state is not None and state["revision"] < self.board.state["revision"]:
@@ -221,7 +384,8 @@ class DuelSession:
             if actor == 0:
                 self.board.show_error(str(exc))
             else:
-                self._track(self._send("STATE", {"board": self.engine.visible_to(1), "error": str(exc)}))
+                state = self.engine.visible_to(1)
+                self._track(self._send("STATE", {"board": state, "cards": self._wire_cards(state), "error": str(exc)}))
         else:
             self._publish()
 
@@ -232,7 +396,32 @@ class DuelSession:
                     and self.engine.winner is None and not self.engine.mulligan_pending):
                 self._track(self._play_ai(self.engine))
         else:
-            self._track(self._send("STATE", {"board": self.engine.visible_to(1)}))
+            state = self.engine.visible_to(1)
+            self._track(self._send("STATE", {"board": state, "cards": self._wire_cards(state)}))
+
+    def _wire_cards(self, state: dict) -> dict:
+        if self.engine is None:
+            return {}
+        return {key: _wire_value(self.engine.cards[key]) for key in _state_card_keys(state)
+                if key not in self.catalog and key in self.engine.cards and key not in CLASS_TOKENS}
+
+    def _hydrate_state_cards(self, state: object, encoded: object) -> None:
+        if not isinstance(state, dict) or not isinstance(encoded, dict) or len(encoded) > 40:
+            raise ValueError("État de partie invalide.")
+        for key, payload in encoded.items():
+            if not isinstance(key, str) or not 1 <= len(key) <= 128 or key in CLASS_TOKENS:
+                raise ValueError("Identifiant de carte invalide.")
+            card = _unwire_value(payload)
+            if not isinstance(card, DuelCard) or not isinstance(card.name, str) or len(card.name) > 120:
+                raise ValueError("Définition de carte invalide.")
+            self.board.cards[key] = card
+        for key in _state_card_keys(state):
+            if key in self.board.cards:
+                continue
+            source = self.catalog.get(key)
+            if source is None:
+                raise ValueError(f"Carte absente du catalogue : {key}.")
+            self.board.cards[key] = catalog_card(source)
 
     def _show(self, state: dict, error: str = "") -> None:
         self.board.show_state(state, error)

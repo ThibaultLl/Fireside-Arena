@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import hashlib
 from dataclasses import dataclass, field
 
 _TAG = re.compile(r"<[^>]+>")
@@ -177,6 +178,22 @@ class Card:
         if self.card_class in (hero_class, "NEUTRAL"):
             return True
         return hero_class in self.classes
+
+
+def card_group_id(card: Card) -> str:
+    """Stable identity for prints with the same gameplay and different art/sets."""
+    signature = (
+        card.name.strip().casefold(), card.card_class, card.cost, card.attack, card.health,
+        card.type, " ".join(plain_text(card.text).casefold().split()),
+        tuple(sorted(card.mechanics)), tuple(sorted(card.classes)), card.spell_school,
+        tuple(sorted(card.minion_types or ())), tuple(sorted((card.rune_cost or {}).items())),
+    )
+    payload = json.dumps(signature, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def card_group_limit(cards: list[Card]) -> int:
+    return min((max_copies(card.rarity) for card in cards), default=2)
 
 
 @dataclass

@@ -396,7 +396,7 @@ class DuelPlayer:
 class DuelEngine:
     def __init__(
         self, players: list[tuple[str, tuple[str, ...]]], rng: random.Random | None = None,
-        *, crests: tuple[str, str] = ("BRAISE", "BRUME"), cards=CARDS,
+        *, crests: tuple[str, str] = ("MAGE", "HUNTER"), cards=CARDS,
         energy_limit: int = TURN_ENERGY, hearthstone: bool = False,
         summon_pools: dict[SummonPool, tuple[str, ...]] | None = None,
     ) -> None:
@@ -6606,6 +6606,7 @@ class DuelEngine:
     def visible_to(self, viewer: int) -> dict:
         return {
             "viewer": viewer, "active": self.active, "turn": self.turn,
+            "hearthstone": self.hearthstone,
             "revision": self.revision, "winner": self.winner,
             "yogg_controls_turn": self.yogg_controls_turn,
             "mulligan": viewer in self.mulligan_pending, "preparing": bool(self.mulligan_pending),

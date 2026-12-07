@@ -1,19 +1,21 @@
 import random
 import unittest
 
-from hearthforge.core.card_effects import PRESETS
+from hearthforge.core.card_effects import CARDS
 from hearthforge.core.duel_ai import choose_action
 from hearthforge.core.engine import DuelEngine, Unit
 
 
 def duel(seed):
-    return DuelEngine([("Voyageur", PRESETS["BRAISE"][1]), ("IA", PRESETS["BRUME"][1])], random.Random(seed))
+    deck = tuple(CARDS) * 2 + tuple(CARDS)[:6]
+    return DuelEngine([("Voyageur", deck), ("IA", deck)], random.Random(seed))
 
 
 class DuelAITest(unittest.TestCase):
     def test_prefers_finish_and_cannot_bypass_guard(self):
         engine = duel(0)
         own, enemy = engine.players[1], engine.players[0]
+        own.hand = []
         own.board = [Unit("cinder", 4, 2, True)]
         own.hand = []
         enemy.resolve = 1

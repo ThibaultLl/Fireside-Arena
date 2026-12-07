@@ -10,7 +10,10 @@ from hearthforge.core.catalog_duel import (
     ZOMBEAST_KEYWORD_POOL, ZOMBEAST_TEXT_POOL,
     SummonPool, TARGET_TRIBES, catalog_card,
 )
-from hearthforge.core.models import Card, Deck, HERO_POWERS, MAX_DECK, is_standard_set, max_copies, plain_text
+from hearthforge.core.models import (
+    Card, Deck, HERO_POWERS, MAX_DECK, card_group_id, card_group_limit, is_standard_set,
+    plain_text,
+)
 
 _TYPE_DEPENDENT_BATTLECRIES = {"summon_demons_from_hand_and_deck", "destroy_others_for_dragons", "coldlight_seer",
                               "next_murloc_pays_health", "next_murloc_discount",
@@ -161,14 +164,19 @@ def inspect_deck(
         issues["deck"] = "Choisis un deck de classe contenant exactement 30 cartes."
     elif sum(key in _OLD_GODS for key in deck.card_ids) > 1:
         issues["deck"] = "Un deck ne peut contenir qu’un seul Dieu très ancien."
-    copies = Counter(catalog[key].name.casefold() for key in deck.card_ids if key in catalog)
+    group_cards = {}
+    for key in deck.card_ids:
+        card = catalog.get(key)
+        if card is not None:
+            group_cards.setdefault(card_group_id(card), []).append(card)
+    copies = Counter(card_group_id(catalog[key]) for key in deck.card_ids if key in catalog)
     for key in dict.fromkeys(deck.card_ids):
         card = catalog.get(key)
         if card is None:
             issues[key] = "Carte introuvable. Synchronise la collection."
         elif not card.allows_class(deck.hero_class):
             issues[key] = "Carte incompatible avec la classe du deck."
-        elif copies[card.name.casefold()] > max_copies(card.rarity):
+        elif copies[card_group_id(card)] > card_group_limit(group_cards[card_group_id(card)]):
             issues[key] = "Limite d’exemplaires dépassée."
         else:
             parsed = compile_candidate(key)

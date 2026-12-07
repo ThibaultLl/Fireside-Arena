@@ -1,11 +1,83 @@
 """Cadres et bannières de la Collection."""
 
-from PySide6.QtCore import QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen, QPixmap, QIcon
 from PySide6.QtWidgets import QFrame, QPushButton, QWidget
 
 from hearthforge.core.models import CLASS_COLORS, CLASS_NAMES
 from hearthforge.ui.widgets.duel_pieces import lettering, panel, portrait
+
+_CLASS_MOTIFS = {
+    "DEATHKNIGHT": "✥", "DEMONHUNTER": "∞", "DRUID": "❧", "HUNTER": "♧",
+    "MAGE": "✦", "PALADIN": "⚜", "PRIEST": "✧", "ROGUE": "⚔",
+    "SHAMAN": "⬟", "WARLOCK": "☠", "WARRIOR": "⚒", "NEUTRAL": "✹",
+}
+
+
+def class_tab_icon(hero_class: str) -> QIcon:
+    image = QPixmap(58, 52)
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+    bounds = QRectF(2, 2, 54, 48)
+    panel(painter, bounds, QColor("#44372d"), "#d8bd87", 7, 2)
+    art_key = "CORE_CS2_122" if hero_class == "NEUTRAL" else hero_class
+    portrait(painter, bounds.adjusted(4, 4, -4, -4), art_key, CLASS_COLORS.get(hero_class, "#d8bd87"), width=1)
+    painter.end()
+    return QIcon(image)
+
+
+class CollectionClassBanner(QWidget):
+    def __init__(self) -> None:
+        super().__init__()
+        self.hero_class = "NEUTRAL"
+        self.setObjectName("collectionShelf")
+        self.setMinimumHeight(66)
+        self.setMaximumHeight(74)
+
+    def set_class(self, hero_class: str) -> None:
+        self.hero_class = hero_class
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        color = QColor(CLASS_COLORS.get(self.hero_class, "#c5a36d"))
+        title = "Toutes les cartes" if self.hero_class == "ALL" else CLASS_NAMES.get(self.hero_class, self.hero_class)
+        font = painter.font()
+        font.setFamily("Georgia")
+        font.setPixelSize(28)
+        font.setBold(True)
+        painter.setFont(font)
+        text_width = painter.fontMetrics().horizontalAdvance(title)
+        plate_width = min(self.width() - 150, max(250, text_width + 72))
+        plate = QRectF((self.width() - plate_width) / 2, 13, plate_width, 44)
+        gradient = QLinearGradient(plate.topLeft(), plate.bottomRight())
+        gradient.setColorAt(0, QColor("#f0dfbd"))
+        gradient.setColorAt(.5, QColor("#d8c094"))
+        gradient.setColorAt(1, QColor("#f1dfb8"))
+        panel(painter, plate, gradient, "#8c6b41", 9, 2)
+        inner = plate.adjusted(5, 4, -5, -4)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QColor("#b18c58"), 1))
+        painter.drawRoundedRect(inner, 6, 6)
+        lettering(painter, plate.adjusted(8, 0, -8, 0), title, 26, "#3b2b18", serif=True)
+
+        motif = _CLASS_MOTIFS.get(self.hero_class, "✹")
+        painter.setPen(QColor("#a88a5b"))
+        motif_font = painter.font()
+        motif_font.setFamily("Segoe UI Symbol")
+        motif_font.setPixelSize(30)
+        painter.setFont(motif_font)
+        left = QRectF(plate.left() - 58, 14, 42, 42)
+        right = QRectF(plate.right() + 16, 14, 42, 42)
+        painter.drawText(left, int(Qt.AlignmentFlag.AlignCenter), motif)
+        painter.drawText(right, int(Qt.AlignmentFlag.AlignCenter), motif)
+        painter.setPen(QPen(color, 2))
+        left_line_end = max(18, left.left() - 8)
+        right_line_start = min(self.width() - 18, right.right() + 8)
+        painter.drawLine(QPointF(18, 35), QPointF(left_line_end, 35))
+        painter.drawLine(QPointF(right_line_start, 35), QPointF(self.width() - 18, 35))
 
 
 class AlbumFrame(QFrame):

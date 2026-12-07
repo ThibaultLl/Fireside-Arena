@@ -171,16 +171,6 @@ CARDS = {
 }
 
 
-def _deck(neutral: tuple[str, ...], signature: tuple[str, ...]) -> tuple[str, ...]:
-    return neutral * 2 + signature * 2
-
-
-PRESETS = {
-    "BRAISE": ("Braise", _deck(("runner", "keeper"), ("cinder", "bell", "smith", "ash", "heron", "spring"))),
-    "BRUME": ("Brume", _deck(("runner", "keeper"), ("watcher", "weaver", "heron", "fog", "barge", "spring"))),
-}
-DUEL_RULES = "taverne"
-
 @dataclass(frozen=True)
 class HeroPower:
     name: str
@@ -192,19 +182,6 @@ class HeroPower:
     kind: str = ""
     passive: bool = False
 
-
-POWERS = {
-    "BRAISE": HeroPower(
-        "Étincelle de forge", 1,
-        "Inflige 1 dégât à une unité adverse. Si elle tombe, récupère 1 endurance.",
-        "cinder", True,
-    ),
-    "BRUME": HeroPower(
-        "Voile des quais", 2,
-        "Absorbe jusqu’à 2 dégâts adverses avant ton prochain tour.",
-        "fog", False,
-    ),
-}
 
 _CLASS_POWER_DETAILS = {
     "MAGE": ("Inflige 1 dégât à un personnage.", "any_character"),
@@ -247,6 +224,7 @@ CLASS_POWERS["JAIL_800hp2"] = HeroPower(
     "Puissance de Minh", 0, "Chaque cinquième serviteur joué déclenche deux fois son Cri de guerre.",
     "JAIL_800hp2", False, passive=True,
 )
+POWERS = CLASS_POWERS
 
 CLASS_TOKENS = {
     "CATA_210t": DuelCard("Dragonnet accéléré", 2, "Dragon", 2, 1, minion_types=frozenset({"DRAGON"})),
@@ -313,7 +291,7 @@ CLASS_TOKENS = {
     "duel_bonus_murloc": DuelCard("Murloc", 1, "Murloc", 2, 1, minion_types=frozenset({"MURLOC"})),
     "duel_rush_murloc": DuelCard("Murloc", 1, "Ruée", 1, 1, keywords=frozenset({"RUSH"}),
                                 minion_types=frozenset({"MURLOC"})),
-    "duel_crackling_ember": DuelCard("Braise crépitante", 1, "Élémentaire", 2, 1,
+    "duel_crackling_ember": DuelCard("Élémentaire crépitant", 1, "Élémentaire", 2, 1,
                                     minion_types=frozenset({"ELEMENTAL"})),
 }
 TOTEMS = tuple(key for key in CLASS_TOKENS if key.endswith("_totem"))

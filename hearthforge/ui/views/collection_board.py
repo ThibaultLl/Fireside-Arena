@@ -9,7 +9,6 @@ from PySide6.QtWidgets import (
 
 from hearthforge.core.database import Database
 from hearthforge.core.models import Card
-from hearthforge.core.solo_decks import CATALOG_STARTER, CATALOG_STARTER_NAME
 from hearthforge.ui.widgets.battle_view import DRAG_SOURCE, BattleView, DropZone
 from hearthforge.ui.widgets.card_widget import CardWidget
 from hearthforge.ui.widgets.table_backdrop import CENTER, HEIGHT, LOWER_FIELD, WIDTH, make_backdrop
@@ -39,14 +38,10 @@ class CollectionBoard(QWidget):
         layout.setSpacing(0)
         duel_toolbar = QHBoxLayout()
         duel_toolbar.setContentsMargins(12, 8, 12, 0)
-        self.solo_deck = QComboBox()
-        self.solo_deck.setAccessibleName("Ton deck pour jouer contre l’IA")
-        duel_toolbar.addWidget(QLabel("Ton deck"))
-        duel_toolbar.addWidget(self.solo_deck)
         self.solo_enabled = True
         self.play_solo = QPushButton("Jouer contre l’IA")
         self.play_solo.setObjectName("primary")
-        self.play_solo.clicked.connect(lambda: self.solo_requested.emit(self.solo_deck.currentData()))
+        self.play_solo.clicked.connect(lambda: self.solo_requested.emit(None))
         duel_toolbar.addWidget(self.play_solo)
         duel_toolbar.addStretch()
         layout.addLayout(duel_toolbar)
@@ -89,25 +84,16 @@ class CollectionBoard(QWidget):
 
     def set_solo_available(self, available: bool) -> None:
         self.solo_enabled = available
-        self.solo_deck.setEnabled(available)
-        self.play_solo.setEnabled(available and self.solo_deck.count() > 0)
+        self.play_solo.setEnabled(available)
 
     def show_solo_error(self, message: str) -> None:
         self.notice.setText(message)
 
     def reload_collection(self) -> None:
         self.cards = self.db.all_cards()
+        decks = self.db.list_decks()
         defaults = self.db.default_decks()
-        decks = sorted(self.db.list_decks(), key=lambda deck: (defaults.get(deck.hero_class) != deck.id, deck.name.casefold()))
         self.deck_ids = {deck.id: deck.card_ids for deck in decks}
-        solo_selected = self.solo_deck.currentData()
-        self.solo_deck.clear()
-        for deck in decks:
-            self.solo_deck.addItem(deck.name, deck.id)
-        if self.cards:
-            self.solo_deck.addItem(CATALOG_STARTER_NAME, CATALOG_STARTER)
-        self.solo_deck.setCurrentIndex(max(0, self.solo_deck.findData(solo_selected)))
-        self.solo_deck.setPlaceholderText("Aucun deck enregistré")
         self.set_solo_available(self.solo_enabled)
         selected = self.source.currentData()
         self.source.blockSignals(True)

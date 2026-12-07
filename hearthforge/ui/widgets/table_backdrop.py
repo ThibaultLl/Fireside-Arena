@@ -1,4 +1,4 @@
-"""Décor peint par Qt pour la table de la Taverne Arcane."""
+"""Décor peint par Qt pour le plateau de Fireside Arena."""
 
 from random import Random
 

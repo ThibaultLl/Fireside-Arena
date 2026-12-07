@@ -1,7 +1,7 @@
 """Tuile de collection avec aperçu du rendu en cache."""
 
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QIcon, QPixmap, QRegion
+from PySide6.QtGui import QBitmap, QIcon, QPixmap, QRegion
 from PySide6.QtWidgets import QPushButton
 
 from hearthforge.core.database import art_file
@@ -18,10 +18,31 @@ CARD_TYPES = {
 def trim_card_art(image: QPixmap) -> QPixmap:
     if image.isNull():
         return image
-    mask = image.mask()
-    if mask.isNull():
+    alpha_mask = image.toImage().createAlphaMask()
+    if alpha_mask.isNull():
         return image
-    bounds = QRegion(mask).boundingRect()
+    region = QRegion(QBitmap.fromImage(alpha_mask))
+    # Some catalog PNGs have stray opaque pixels along the canvas edge. A
+    # plain bounding box includes those pixels (VAC_916, for example, expands
+    # to the full right and bottom edges), shrinking the actual card when the
+    # whole image is fitted into a tile. Find the bounds of substantial rows
+    # and columns so isolated marks do not affect the card dimensions.
+    row_coverage = [0] * image.height()
+    column_coverage = [0] * image.width()
+    for rect in region:
+        for y in range(rect.y(), rect.y() + rect.height()):
+            row_coverage[y] += rect.width()
+        for x in range(rect.x(), rect.x() + rect.width()):
+            column_coverage[x] += rect.height()
+    row_threshold = max(24, image.width() // 12)
+    column_threshold = max(24, image.height() // 12)
+    rows = [index for index, coverage in enumerate(row_coverage) if coverage >= row_threshold]
+    columns = [index for index, coverage in enumerate(column_coverage) if coverage >= column_threshold]
+    if not rows or not columns:
+        return image
+    bounds = QRegion(
+        columns[0], rows[0], columns[-1] - columns[0] + 1, rows[-1] - rows[0] + 1
+    ).boundingRect()
     if bounds.isEmpty():
         return image
     return image.copy(bounds.adjusted(-4, -4, 4, 4).intersected(image.rect()))

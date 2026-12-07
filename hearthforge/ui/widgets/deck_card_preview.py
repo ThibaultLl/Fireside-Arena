@@ -2,7 +2,7 @@
 
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
 from hearthforge.core.database import art_file
 from hearthforge.core.models import RARITY_NAMES, Card, plain_text
@@ -11,6 +11,7 @@ from hearthforge.ui.widgets.card_widget import CARD_TYPES, trim_card_art
 
 class DeckCardPreview(QFrame):
     add_requested = Signal(str)
+    style_changed = Signal(str)
 
     def __init__(self) -> None:
         super().__init__()
@@ -52,6 +53,10 @@ class DeckCardPreview(QFrame):
         self.rules.setObjectName("previewRules")
         self.rules.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         content.addWidget(self.rules)
+        self.style = QComboBox()
+        self.style.setAccessibleName("Style préféré de la carte")
+        self.style.currentIndexChanged.connect(self._style_selected)
+        content.addWidget(self.style)
         content.addStretch()
         scroll.setWidget(detail)
         layout.addWidget(scroll, 1)
@@ -59,6 +64,11 @@ class DeckCardPreview(QFrame):
         add.clicked.connect(lambda: self.add_requested.emit(self.card_id))
         layout.addWidget(add)
         self.hide()
+
+    def _style_selected(self, index: int) -> None:
+        card_id = self.style.itemData(index)
+        if card_id and card_id != self.card_id:
+            self.style_changed.emit(card_id)
 
     @staticmethod
     def _label() -> QLabel:
@@ -88,8 +98,19 @@ class DeckCardPreview(QFrame):
         self.image.setPixmap(image)
         self.image.setFixedHeight(image.height() + 8)
 
-    def show_card(self, card: Card) -> None:
+    def show_card(self, card: Card, variants: list[Card] | None = None, preferred_id: str | None = None) -> None:
         self.card_id = card.id
+        variants = variants or [card]
+        self.style.blockSignals(True)
+        self.style.clear()
+        for index, variant in enumerate(variants, start=1):
+            edition = variant.card_set or "Autre édition"
+            self.style.addItem(f"Style {index} · {edition}", variant.id)
+            self.style.setItemData(self.style.count() - 1, variant.id, Qt.ItemDataRole.ToolTipRole)
+        self.style.setVisible(len(variants) > 1)
+        selected = self.style.findData(preferred_id or card.id)
+        self.style.setCurrentIndex(max(0, selected))
+        self.style.blockSignals(False)
         self.name.setText(card.name)
         self.image.setAccessibleName(card.name)
         self.card_art = trim_card_art(QPixmap(str(art_file(card.id))))

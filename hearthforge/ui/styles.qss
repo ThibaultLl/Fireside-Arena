@@ -43,20 +43,21 @@ QLabel#previewRules { font-size: 15px; color: #f0eadc; }
 
 QWidget#collectionView { background: #241e1b; }
 #collectionView QWidget { background: transparent; }
-#collectionView QLabel#heading { color: #f4dfb5; font: bold 32px Georgia; }
-#collectionView QTabBar::tab {
-    background: #3a3028; color: #ead9ba; border: 1px solid #786248;
-    border-radius: 6px; padding: 7px 10px; margin-right: 3px;
+#collectionView QTabBar#classTabs { background: transparent; qproperty-drawBase: 0; }
+#collectionView QTabBar#classTabs::tab {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #815d3c, stop:1 #3d2c20);
+    border: 2px solid #a78355; border-bottom-color: #5a402a;
+    border-radius: 8px 8px 3px 3px; width: 58px; height: 48px;
+    padding: 1px; margin: 8px 2px 0 0;
 }
-#collectionView QTabBar::tab:selected {
-    background: #526963; color: #fff3d6; border-color: #d3b587;
+#collectionView QTabBar#classTabs::tab:selected {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #f7e5b7, stop:.35 #be985e, stop:1 #614328);
+    border: 3px solid #f0d18a; border-bottom-color: #8c6437;
+    height: 57px; margin-top: 0;
 }
 QFrame#collectionBook {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #ebd6b1, stop:.48 #f5e6c6, stop:1 #ccb087);
     border: 3px solid #a3845b; border-radius: 17px;
-}
-#collectionBook QLabel#collectionShelf {
-    color: #3a3225; font: bold 24px Georgia; padding: 5px;
 }
 #collectionBook QLabel#collectionPages {
     color: #524631; font-weight: bold;

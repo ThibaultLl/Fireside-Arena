@@ -21,7 +21,7 @@ MINION_TYPE_LABELS = {
 }
 
 # Only the illustration area is displayed. The rules and values are those of
-# the Taverne duel, supplied separately by its own card catalogue and engine.
+# Hearthstone cards are supplied by the synchronized catalogue and engine.
 ART = {
     "runner": ("SW_109", "unit"),
     "keeper": ("CATA_132", "unit"),
@@ -35,8 +35,6 @@ ART = {
     "fog": ("BOT_084", "spell"),
     "barge": ("CATA_565", "unit"),
     "spring": ("BAR_542", "spell"),
-    "BRAISE": ("HERO_01", "hero"),
-    "BRUME": ("HERO_08", "hero"),
     "WARRIOR": ("HERO_01", "hero"),
     "SHAMAN": ("HERO_02", "hero"),
     "ROGUE": ("HERO_03", "hero"),

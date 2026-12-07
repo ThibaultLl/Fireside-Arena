@@ -25,7 +25,7 @@ async def run_app(app: QApplication) -> None:
     try:
         window = MainWindow(database)
         window.setWindowIcon(app.windowIcon())
-        window.show()
+        window.showFullScreen()
         window.sync_view.start_automatically()
         try:
             await closed.wait()
