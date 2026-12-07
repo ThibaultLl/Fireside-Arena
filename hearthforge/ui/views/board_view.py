@@ -6,7 +6,8 @@ from pathlib import Path
 
 from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, QTimer, Qt, Signal, QVariantAnimation, QUrl
 from PySide6.QtGui import (
-    QColor, QCursor, QFont, QPainter, QPainterPath, QPen, QPixmap, QShortcut, QPolygonF, QRadialGradient,
+    QColor, QCursor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QShortcut,
+    QPolygonF, QRadialGradient,
 )
 from PySide6.QtMultimedia import QSoundEffect
 from PySide6.QtWidgets import (
@@ -37,7 +38,7 @@ ENEMY_Y, PLAYER_Y = 78, 512
 HERO_PORTRAIT = QRectF(CENTER - 55, 0, 106, 125)
 ENEMY_HERO = HERO_PORTRAIT.translated(0, ENEMY_Y)
 OWN_HERO = HERO_PORTRAIT.translated(0, PLAYER_Y)
-OWN_DECK = QRectF(976, 488, 82, 100)
+OWN_DECK = QRectF(964, 387, 79, 123)
 TURN_SECONDS = 75
 FUSE_SECONDS = 15
 BOARD_SCALE = STANDARD_HEIGHT / HEIGHT
@@ -55,16 +56,41 @@ def _scene_point(point: QPointF) -> QPointF:
     return QPointF(BOARD_OFFSET_X + point.x() * BOARD_SCALE, point.y() * BOARD_SCALE)
 
 
-def _side_card_back(painter: QPainter, x: float, y: float, width: float, height: float,
-                    back_id: int | str) -> None:
-    """Paint a foreshortened, upright card back like a card standing in its slot."""
-    horizontal_scale = .36
-    painter.save()
-    painter.translate(x, 0)
-    painter.scale(horizontal_scale, 1)
-    painter.translate(-x, 0)
-    card_back(painter, QRectF(x, y, width / horizontal_scale, height), back_id)
-    painter.restore()
+def _draw_deck_pack(painter: QPainter, rect: QRectF, back_id: int | str) -> None:
+    """Draw the selected card back flat, at its normal portrait proportions."""
+    front_height = rect.height() - 4
+    front_width = front_height * (307 / 465)
+    front = QRectF(rect.left(), rect.top() + 2, front_width, front_height)
+    card_back(painter, front, back_id, border=False)
+
+
+class EndTurnButton(QPushButton):
+    """Elliptical control painted to fit the yellow button on the board art."""
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(self.rect()).adjusted(2, 2, -2, -2)
+        painter.setPen(QPen(QColor("#62451e"), 2))
+        colors = (("#9c8b60", "#756342") if not self.isEnabled() else
+                  (("#fff28b", "#f4b812") if self.underMouse() else ("#ffe979", "#edaa08")))
+        gradient = QLinearGradient(rect.topLeft(), rect.bottomLeft())
+        gradient.setColorAt(0, QColor(colors[0]))
+        gradient.setColorAt(1, QColor(colors[1]))
+        painter.setBrush(gradient)
+        painter.drawRoundedRect(rect, 14, 14)
+        inner = rect.adjusted(4, 3, -4, -3)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QColor("#fff0ad" if self.isEnabled() else "#b3a57d"), 1.2))
+        painter.drawRoundedRect(inner, 11, 11)
+        font = self.font()
+        font.setFamily("Georgia")
+        font.setBold(True)
+        font.setPixelSize(10)
+        painter.setFont(font)
+        painter.setPen(QColor("#24180d" if self.isEnabled() else "#554c39"))
+        painter.drawText(rect.adjusted(5, 0, -5, 0), int(Qt.AlignmentFlag.AlignCenter), self.text())
+        painter.end()
 
 
 class BoardSurface(QGraphicsItem):
@@ -126,7 +152,7 @@ class BoardSurface(QGraphicsItem):
             painter.save()
             painter.translate(CENTER + offset * 30, -20 + abs(offset) * 3)
             painter.rotate(-offset * 4.5)
-            card_back(painter, QRectF(-31, -13, 62, 86), back_id)
+            card_back(painter, QRectF(-31, -13, 62, 86), back_id, border=False)
             painter.restore()
         lettering(painter, QRectF(CENTER + 153, 10, 95, 22), f"{count} en main", 13, MUTED)
 
@@ -155,14 +181,12 @@ class BoardSurface(QGraphicsItem):
             if player.get("durability"):
                 disc(painter, weapon.right() - 19, weapon.center().y(), str(player["durability"]), "#842b3c", "#e79a96", 26)
 
-        deck_x = 976
-        deck_y = 145 if opponent else 488
+        deck_x = 964
+        deck_y = 181 if opponent else 387
         back_id = player.get("card_back", "")
         if player["remaining"]:
-            for offset in (22, 11, 0):
-                _side_card_back(painter, deck_x + offset, deck_y - offset * .06,
-                                28, 100, back_id)
-        plaque = QRectF(deck_x + 53, deck_y + 37, 43, 26)
+            _draw_deck_pack(painter, QRectF(deck_x, deck_y, 79, 123), back_id)
+        plaque = QRectF(deck_x + 87, deck_y + 48, 43, 26)
         panel(painter, plaque, QColor("#18242b"), "#866645", 8)
         lettering(painter, plaque, str(player["remaining"]), 17, GOLD, serif=True)
         crystal_count = min(self.state.get("mana_cap", TURN_ENERGY),
@@ -210,6 +234,12 @@ class BoardView(QWidget):
         self.turn_timer = QTimer(self)
         self.turn_timer.setInterval(250)
         self.turn_timer.timeout.connect(self._tick_turn)
+        self.hand_hover_timer = QTimer(self)
+        self.hand_hover_timer.setSingleShot(True)
+        self.hand_hover_timer.setInterval(140)
+        self.hand_hover_timer.timeout.connect(self._finish_hand_hover)
+        self.hand_expanded = False
+        self.hand_hovered_card: HandCard | None = None
         self.state: dict | None = None
         self.pending = False
         self.abandoned = False
@@ -291,14 +321,14 @@ class BoardView(QWidget):
         self.layer.setScale(BOARD_SCALE)
         self.surface = BoardSurface()
         self.surface.setParentItem(self.layer)
-        self.end = QPushButton("Fin du tour")
-        self.end.setStyleSheet(self.style)
+        self.end = EndTurnButton("Fin du tour")
+        self.end.setStyleSheet("background: transparent; border: none; padding: 0;")
         self.end.setObjectName("endTurn")
-        self.end.setFixedSize(108, 40)
+        self.end.setFixedSize(112, 48)
         self.end.clicked.connect(self._confirm_turn)
         self.end_proxy = self.scene.addWidget(self.end)
         self.end_proxy.setParentItem(self.layer)
-        self.end_proxy.setPos(902, 326)
+        self.end_proxy.setPos(900, 322)
         self.end_proxy.setZValue(5)
         self.end_proxy.hide()
         self.view = BattleView(self.scene)
@@ -422,6 +452,9 @@ class BoardView(QWidget):
             self._render()
 
     def _clear_pieces(self) -> None:
+        self.hand_hover_timer.stop()
+        self.hand_expanded = False
+        self.hand_hovered_card = None
         self.view.cancel_drag()
         self.view.zones.clear()
         self.opponent_units.clear()
@@ -707,6 +740,12 @@ class BoardView(QWidget):
             proxy.setRotation(0 if choosing else offset * 5)
             proxy.setScale(base_scale)
             proxy.setData(5, base_scale)
+            proxy.setData(7, index)
+            proxy.setData(8, QPointF(x, y))
+            if not choosing:
+                button.hover_changed.connect(
+                    lambda entered, hand_card=button: self._hand_card_hover(hand_card, entered)
+                )
             self.card_buttons.append(button)
         choices = self.state.get("choices", ())
         if self.state.get("rewind_available") and self._local_turn():
@@ -730,6 +769,70 @@ class BoardView(QWidget):
                 button.clicked.connect(lambda _checked=False, slot=index: self._select_board_choice(slot))
                 offset = index - (len(choices) - 1) / 2
                 self._place(button, CENTER - 63 + offset * 145, 275, 110)
+
+    def _hand_card_hover(self, card: HandCard, entered: bool) -> None:
+        if entered:
+            self.hand_hover_timer.stop()
+            self.hand_expanded = True
+            self.hand_hovered_card = card
+            self._layout_hand(expanded=True)
+        elif self.hand_hovered_card is card:
+            self.hand_hovered_card = None
+            self.hand_hover_timer.start()
+
+    def _finish_hand_hover(self) -> None:
+        if not self.hand_expanded:
+            return
+        viewport_pos = self.view.viewport().mapFromGlobal(QCursor.pos())
+        scene_pos = self.view.mapToScene(viewport_pos)
+        hand_pos = self.layer.mapFromScene(scene_pos)
+        proxies = [card.graphicsProxyWidget() for card in self.card_buttons]
+        proxies = [proxy for proxy in proxies if proxy is not None]
+        hand_bounds = QRectF()
+        for proxy in proxies:
+            bounds = proxy.mapRectToItem(self.layer, proxy.boundingRect())
+            hand_bounds = bounds if hand_bounds.isNull() else hand_bounds.united(bounds)
+        if hand_bounds.adjusted(-16, -14, 16, 14).contains(hand_pos):
+            hovered = None
+            for proxy in sorted(proxies, key=lambda item: item.zValue(), reverse=True):
+                if proxy.contains(proxy.mapFromScene(scene_pos)):
+                    hovered = proxy.widget()
+                    break
+            self.hand_hovered_card = hovered if isinstance(hovered, HandCard) else None
+            self._layout_hand(expanded=True)
+            return
+        self.hand_expanded = False
+        self.hand_hovered_card = None
+        self._layout_hand(expanded=False)
+
+    def _layout_hand(self, *, expanded: bool) -> None:
+        count = len(self.card_buttons)
+        if not count:
+            return
+        if expanded:
+            group_scale = 1.28
+            spacing = min(110, (940 - self.card_buttons[0].width() * group_scale) / max(1, count - 1))
+        for index, card in enumerate(self.card_buttons):
+            proxy = card.graphicsProxyWidget()
+            if proxy is None:
+                continue
+            if expanded:
+                offset = index - (count - 1) / 2
+                x = CENTER - card.width() / 2 + offset * spacing
+                proxy.setPos(x, 592)
+                proxy.setRotation(0)
+                if card is self.hand_hovered_card:
+                    proxy.setScale(1.62)
+                    proxy.setZValue(120)
+                else:
+                    proxy.setScale(group_scale)
+                    proxy.setZValue(40 + index)
+            else:
+                base_pos = proxy.data(8)
+                proxy.setPos(base_pos if isinstance(base_pos, QPointF) else QPointF(proxy.pos()))
+                proxy.setScale(proxy.data(5) or .76)
+                proxy.setRotation(proxy.data(4) or 0)
+                proxy.setZValue(proxy.data(0))
 
     def _render_hero_effects(self, player: dict, y: int) -> None:
         progress = player.get("equilibrium_remaining", {})

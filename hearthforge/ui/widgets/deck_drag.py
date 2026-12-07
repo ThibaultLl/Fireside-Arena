@@ -47,6 +47,16 @@ class DeckSourceCard(CardWidget):
         self.press_position = None
         self.drag_started = False
         self.deck_quantity = ""
+        self.unsupported_effect = ""
+
+    def set_unsupported_effect(self, reason: str) -> None:
+        self.unsupported_effect = reason
+        if reason:
+            self.setToolTip(
+                f"<b style='color:#ef4444'>Effet non pris en charge par le moteur</b><br>"
+                f"{reason}"
+            )
+        self.update()
 
     def set_deck_quantity(self, quantity: int, limit: int) -> None:
         self.deck_quantity = f"{quantity}/{limit}" if quantity else ""
@@ -58,6 +68,23 @@ class DeckSourceCard(CardWidget):
 
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
+        if self.unsupported_effect:
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            # Red sticker pinned to the card's right edge.
+            diameter = max(17, min(22, self.width() // 6))
+            badge = QRectF(self.width() - diameter - 2, self.height() // 2 - diameter / 2,
+                           diameter, diameter)
+            painter.setPen(QPen(QColor("#ffe0d8"), 1.5))
+            painter.setBrush(QColor("#cf2838"))
+            painter.drawEllipse(badge)
+            painter.setPen(QColor("#fff7f2"))
+            font = painter.font()
+            font.setBold(True)
+            font.setPixelSize(max(11, diameter - 8))
+            painter.setFont(font)
+            painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, "!")
+            painter.end()
         if self.deck_quantity:
             painter = QPainter(self)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)

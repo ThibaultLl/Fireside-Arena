@@ -218,7 +218,52 @@ class Database:
 
     def delete_deck(self, deck_id: int) -> None:
         self._conn.execute("DELETE FROM decks WHERE id = ?", (deck_id,))
+        self._conn.execute(
+            "DELETE FROM settings WHERE key LIKE 'starter_deck.%' AND value = ?",
+            (str(deck_id),),
+        )
         self._conn.commit()
+
+    def install_starter_decks(self) -> tuple[int, int]:
+        """Install the bundled decks after a catalogue sync, without replacing user defaults."""
+        manifest_path = DATA_DIR / "starter_decks.json"
+        if not manifest_path.is_file():
+            return 0, 0
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        installed = 0
+        waiting_for_cards = 0
+        existing_decks = self.list_decks()
+        defaults = self.default_decks()
+
+        for entry in manifest.get("decks", []):
+            hero_class = str(entry.get("hero_class", ""))
+            name = str(entry.get("name", "")).strip()
+            card_ids = entry.get("card_ids", [])
+            if not hero_class or not name or len(card_ids) != 30:
+                continue
+
+            marker = f"starter_deck.v1.{hero_class}"
+            marked_id = self.get_setting(marker)
+            if marked_id.isdigit() and self.get_deck(int(marked_id)) is not None:
+                continue
+
+            if any(self.get_card(card_id) is None for card_id in card_ids):
+                waiting_for_cards += 1
+                continue
+
+            # Recognize the same decks already present in an existing local database.
+            existing = next((deck for deck in existing_decks
+                             if deck.hero_class == hero_class and deck.card_ids == card_ids), None)
+            deck_id = existing.id if existing is not None else self.save_deck(name, hero_class, card_ids)
+            if existing is None:
+                installed += 1
+                existing_decks.append(Deck(deck_id, name, hero_class, list(card_ids)))
+            self.set_setting(marker, str(deck_id))
+            if hero_class not in defaults:
+                self.set_setting(f"default_deck.{hero_class}", str(deck_id))
+                defaults[hero_class] = deck_id
+
+        return installed, waiting_for_cards
 
     def list_decks(self) -> list[Deck]:
         rows = self._conn.execute("SELECT * FROM decks ORDER BY id").fetchall()

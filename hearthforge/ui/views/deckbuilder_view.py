@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 
 from hearthforge.core.database import DATA_DIR, Database, art_file, card_back_file
 from hearthforge.core.card_effects import CLASS_POWERS
+from hearthforge.core.catalog_duel import catalog_card
 from hearthforge.core.models import (
     CLASSES, CLASS_NAMES, MAX_DECK, RARITIES, RARITY_NAMES, Card, Deck,
     card_group_id, card_group_limit, plain_text,
@@ -881,9 +882,16 @@ class DeckbuilderView(QWidget):
             tile = DeckSourceCard(card, self.card_size)
             group = self.group_for_card[card.id]
             variants = self.card_groups[group]
+            try:
+                catalog_card(card)
+            except ValueError as exc:
+                tile.set_unsupported_effect(str(exc))
             tile.set_deck_quantity(entries[group], card_group_limit(variants))
             tile.set_deck_interactions_enabled(self.deck_pages.currentIndex() == 1)
-            tile.setToolTip(f"{card.name} · {len(variants)} impressions identiques, styles sélectionnables")
+            tooltip = tile.toolTip()
+            if len(variants) > 1:
+                tooltip = f"{tooltip}\n{card.name} · {len(variants)} impressions identiques, styles sélectionnables"
+            tile.setToolTip(tooltip)
             tile.clicked.connect(lambda _checked=False, entry=card: self._show_preview(entry))
             tile.right_clicked.connect(self._receive_card)
             tile.deck_card_dropped.connect(self._remove_one_card_id)

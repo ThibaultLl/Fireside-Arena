@@ -2,7 +2,7 @@
 
 from functools import lru_cache
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, Qt
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QAbstractButton
 
@@ -224,7 +224,7 @@ def portrait(
     painter.drawPath(path)
 
 
-def card_back(painter: QPainter, rect: QRectF, back_id: int | str = "") -> None:
+def card_back(painter: QPainter, rect: QRectF, back_id: int | str = "", *, border: bool = True) -> None:
     requested = str(back_id)
     candidates = [requested] if requested.isdigit() else []
     if "0" not in candidates:
@@ -238,15 +238,21 @@ def card_back(painter: QPainter, rect: QRectF, back_id: int | str = "") -> None:
             painter.setClipPath(path)
             painter.drawPixmap(rect, image, QRectF(0, 0, image.width(), image.height()))
             painter.restore()
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(QPen(QColor("#b7884d"), 1.6))
-            painter.drawPath(path)
+            if border:
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.setPen(QPen(QColor("#b7884d"), 1.6))
+                painter.drawPath(path)
             return
     gradient = QLinearGradient(rect.topLeft(), rect.bottomRight())
     gradient.setColorAt(0, QColor("#243741"))
     gradient.setColorAt(.55, QColor("#141e29"))
     gradient.setColorAt(1, QColor("#27201b"))
-    panel(painter, rect, gradient, "#b7884d", 8, 1.6)
+    if border:
+        panel(painter, rect, gradient, "#b7884d", 8, 1.6)
+    else:
+        painter.setBrush(gradient)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawRoundedRect(rect, 8, 8)
     inside = rect.adjusted(6, 6, -6, -6)
     panel(painter, inside, QColor("#1e2730"), "#685138", 5)
     center = inside.center()
@@ -259,6 +265,8 @@ def card_back(painter: QPainter, rect: QRectF, back_id: int | str = "") -> None:
 
 
 class HandCard(QAbstractButton):
+    hover_changed = Signal(bool)
+
     def __init__(self, card_id: str, cards=CARDS, *, cost: int | None = None, resource: str | None = None) -> None:
         super().__init__()
         self.card_id = card_id
@@ -300,12 +308,7 @@ class HandCard(QAbstractButton):
                         QEvent.Type.HoverEnter, QEvent.Type.HoverLeave)
         if proxy is not None and self.property("handHoverEnabled") and event.type() in hover_events:
             expanded = event.type() in (QEvent.Type.Enter, QEvent.Type.HoverEnter)
-            base_scale = proxy.data(5) or .76
-            hover_scale = proxy.data(6) or 1.12
-            proxy.setZValue(100 if expanded else proxy.data(0))
-            proxy.setScale(hover_scale if expanded else base_scale)
-            proxy.setRotation(0 if expanded else (proxy.data(4) or 0))
-            self.update()
+            self.hover_changed.emit(expanded)
         return handled
 
     def paintEvent(self, event) -> None:

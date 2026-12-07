@@ -1,6 +1,7 @@
 hearthforge/data/
 !hearthforge/data/
 hearthforge/data/*
+!hearthforge/data/starter_decks.json
 !hearthforge/data/cards_art/
 hearthforge/data/cards_art/*
 !hearthforge/data/cards_art/GAME_005.png

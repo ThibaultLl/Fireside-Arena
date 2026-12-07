@@ -36,15 +36,21 @@ class HomeHub(QWidget):
         if self.background.isNull():
             return
         width, height = self.width(), self.height()
-        scaled = self.background.size().scaled(
-            self.size(), Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-        )
-        source = QRect(
-            (scaled.width() - width) // 2,
-            (scaled.height() - height) // 2,
-            width,
-            height,
-        )
+        if width <= 0 or height <= 0:
+            return
+
+        # Crop the source image to the widget's aspect ratio before drawing.
+        # Using the scaled dimensions as source coordinates crops the wrong
+        # region when the window is wider or taller than the original image.
+        image_width, image_height = self.background.width(), self.background.height()
+        target_ratio = width / height
+        image_ratio = image_width / image_height
+        if image_ratio > target_ratio:
+            source_width = round(image_height * target_ratio)
+            source = QRect((image_width - source_width) // 2, 0, source_width, image_height)
+        else:
+            source_height = round(image_width / target_ratio)
+            source = QRect(0, (image_height - source_height) // 2, image_width, source_height)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         painter.drawPixmap(QRect(0, 0, width, height), self.background, source)

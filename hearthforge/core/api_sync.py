@@ -161,6 +161,13 @@ class CardSync(QObject):
         if not rows:
             raise ValueError("Le catalogue ne contient aucune carte jouable.")
         self.db.upsert_cards(rows)
+        starter_decks, pending_decks = self.db.install_starter_decks()
+        if starter_decks:
+            self.log_line.emit(f"{starter_decks} deck(s) de classe ajouté(s) depuis le pack de départ.")
+        if pending_decks:
+            self.log_line.emit(
+                f"{pending_decks} deck(s) de départ seront ajoutés après synchronisation de leurs cartes manquantes."
+            )
         self.db.set_setting("patch_version", _version_from_url(str(response.url)))
         stamp = datetime.now().strftime("%d/%m/%Y %H:%M")
         self.db.set_setting("last_sync", stamp)
