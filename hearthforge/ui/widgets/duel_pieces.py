@@ -294,11 +294,22 @@ class HandCard(QAbstractButton):
         if description not in {"Serviteur", "Unité", "Arme"}:
             excerpt = description if len(description) <= 38 else description[:35].rsplit(" ", 1)[0] + "…"
             lettering(painter, QRectF(13, 103, 100, 23), excerpt, 9, MUTED, wrap=True)
-        rim = "#b8eb99" if self.cost < card.cost else "#85d0f9"
+        discounted = self.resource == "mana" and self.cost < card.cost
+        rim = "#c9f3ff" if discounted else "#85d0f9"
         color, rim = {"health": ("#742838", "#f2a0a9"), "corpses": ("#47432c", "#e7d489")}.get(
-            self.resource, ("#164e72", rim),
+            self.resource, ("#3b9fce" if discounted else "#164e72", rim),
         )
-        disc(painter, 18, 19, str(self.cost), color, rim, 27)
+        if discounted:
+            painter.setBrush(QColor(119, 220, 255, 75))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawEllipse(QRectF(1, 2, 35, 35))
+            cost_rect = QRectF(4.5, 5.5, 27, 27)
+            painter.setBrush(QColor(color))
+            painter.setPen(QPen(QColor(rim), 1.8))
+            painter.drawEllipse(cost_rect)
+            lettering(painter, cost_rect, str(self.cost), 16, "#e8faff", serif=True)
+        else:
+            disc(painter, 18, 19, str(self.cost), color, rim, 27)
         if card.temporary:
             panel(painter, QRectF(40, 13, 74, 16), QColor("#703653"), "#e7a9c5", 4)
             lettering(painter, QRectF(40, 13, 74, 16), "Temporaire", 9, "#fff0f8")

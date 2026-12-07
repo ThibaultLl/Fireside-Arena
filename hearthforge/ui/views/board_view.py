@@ -154,9 +154,9 @@ class BoardSurface(QGraphicsItem):
                             max(player.get("max_mana", 0), player["energy"]))
         mana = f"{player['energy']}/{player.get('max_mana', 0)}"
         if opponent:
-            lettering(painter, QRectF(703, 55, 53, 22), mana, 13, "#e9f7ff", serif=True)
+            lettering(painter, QRectF(703, 43, 53, 22), mana, 13, "#e9f7ff", serif=True)
         else:
-            mana_x, mana_y = 790, 687
+            mana_x, mana_y = 790, 695
             lettering(painter, QRectF(mana_x - 64, mana_y - 13, 54, 26), mana, 13,
                       "#e9f7ff", serif=True)
             for index in range(crystal_count):
