@@ -2,17 +2,17 @@ import random
 import unittest
 from unittest.mock import patch
 
-from hearthforge.core.card_effects import CARDS, CLASS_TOKENS, PRESETS
+from hearthforge.core.card_effects import CARDS, CLASS_TOKENS, PRESETS, DuelCard
 from hearthforge.core.catalog_duel import (
     BEAST_DISCOVERY_POOL, CLASS_SPELL_POOL, HOLY_SPELL_POOL, LEGENDARY_BEAST_POOL, LEGENDARY_MINION_POOL,
-    NATURE_SPELL_POOL, RANDOM_WEAPON_POOL, VOID_DEMON_POOL,
+    NATURE_SPELL_POOL, RANDOM_MINION_POOL, RANDOM_WEAPON_POOL, VOID_DEMON_POOL,
     REWIND_POOL, SHADOW_SPELL_POOL, UNGORO_REWARD_CARDS, WATFIN_DISCOVERY_POOL,
     ZOMBEAST_KEYWORD_POOL, ZOMBEAST_TEXT_POOL, catalog_card,
 )
 from hearthforge.core.duel_ai import choose_action
 from hearthforge.core.engine import (
     ACORN, BANANA, COIN, DARK_EMBRACE, DRAW, FINAL_RECKONING, HERO_TARGET, OWN_HERO_TARGET,
-    DuelEngine, Location, Unit,
+    DuelEngine, Location, ScheduledEffect, Spell, SpellComposition, Unit,
 )
 from hearthforge.core.models import Card, Deck
 from hearthforge.core.solo_readiness import _can_generate_from_catalog, inspect_deck
@@ -23,6 +23,878 @@ def card(key, kind, text="", attack=None, health=None):
 
 
 class CatalogDuelTest(unittest.TestCase):
+    def test_cannot_attack_text_compiles_independently_of_taunt(self):
+        unit = catalog_card(card("sleeping_guard", "MINION", "Ne peut pas attaquer.", 2, 4))
+        self.assertTrue(unit.cannot_attack)
+        self.assertFalse(unit.guard)
+
+    def test_cannot_attack_clause_composes_with_an_end_turn_effect(self):
+        unit = catalog_card(card("sleeping_aegis", "MINION",
+                                  "Ne peut pas attaquer.\nÀ la fin de votre tour, gagne 1 point d’armure.", 2, 4))
+        self.assertTrue(unit.cannot_attack)
+        self.assertEqual(unit.end_turn_spell, Spell("armor", 1))
+
+    def test_rush_minion_gets_another_attack_after_killing_a_minion(self):
+        hunter = card("kill_runner", "MINION",
+                      "Ruée. Une fois qu’il a attaqué et tué un serviteur, il peut attaquer de nouveau.", 2, 2)
+        hunter.mechanics = ["RUSH"]
+        prey = card("small_prey", "MINION", "", 0, 1)
+        self.solo_engine([hunter, prey])
+        runner = self.engine._summon(self.player, hunter.id)
+        self.engine._summon(self.enemy, prey.id)
+        self.engine._summon(self.enemy, prey.id)
+        self.act("strike", index=0, target=0)
+        self.assertEqual((runner.attacks, runner.ready, len(self.enemy.board)), (0, True, 1))
+        self.act("strike", index=0, target=0)
+        self.assertEqual((runner.attacks, len(self.enemy.board)), (0, 0))
+
+    def test_minion_grows_for_each_friendly_death(self):
+        grower = card("death_grower", "MINION",
+                      "Gagne +1 ATQ chaque fois qu’un serviteur allié meurt.", 2, 2)
+        ally = card("death_ally", "MINION", "", 1, 1)
+        self.solo_engine([grower, ally])
+        source = self.engine._summon(self.player, grower.id)
+        victim = self.engine._summon(self.player, ally.id)
+        victim.health = 0
+        self.engine._resolve_deaths()
+        self.assertEqual((source.attack, source.health), (3, 2))
+
+    def test_battlecry_buffs_one_random_minion_in_hand(self):
+        caller = card("handcaller", "MINION",
+                      "Cri de guerre : donne +2/+3 à un serviteur aléatoire de votre main.", 2, 2)
+        ally = card("hand_ally", "MINION", "", 1, 1)
+        self.solo_engine([caller, ally])
+        self.player.hand = [caller.id, ally.id]
+        self.act("play", index=0)
+        buffed = self.engine.cards[self.player.hand[0]]
+        self.assertEqual((buffed.attack, buffed.health), (3, 4))
+
+    def test_combo_minion_bonus_uses_the_shared_effect_parser(self):
+        unit = catalog_card(card("combo_unit", "MINION", "Combo : gagne +3 ATQ.", 2, 2))
+        self.assertEqual(unit.condition, "combo")
+        self.assertEqual(unit.bonus, Spell("buff_source_minion", 3))
+
+    def test_targeted_combo_minion_resolves_the_selected_target(self):
+        unit = card("combo_bolt", "MINION", "Combo : inflige 2 points de dégâts.", 2, 2)
+        self.solo_engine([unit])
+        self.player.cards_played = 1
+        self.player.hand = [unit.id]
+        self.act("play", index=0, target=HERO_TARGET)
+        self.assertEqual(self.enemy.resolve, 28)
+
+    def test_targeted_outcast_minion_resolves_at_a_hand_edge(self):
+        unit = card("outcast_bolt", "MINION", "Marginal : inflige 2 points de dégâts.", 2, 2)
+        self.solo_engine([unit])
+        self.player.hand = [unit.id, "damage"]
+        self.act("play", index=0, target=HERO_TARGET)
+        self.assertEqual(self.enemy.resolve, 28)
+
+    def test_battlecry_can_damage_its_own_hero(self):
+        source = card("self_harm", "MINION", "Cri de guerre : inflige 5 points de dégâts à votre héros.", 3, 3)
+        self.solo_engine([source])
+        self.player.hand = [source.id]
+        self.act("play", index=0)
+        self.assertEqual(self.player.resolve, 25)
+
+    def test_battlecry_damages_and_buffs_the_same_surviving_target(self):
+        source = card("wounded_ally", "MINION",
+                      "Cri de guerre : inflige 1 point de dégâts à un serviteur et lui donne +1 ATQ.", 3, 3)
+        target = card("wounded_target", "MINION", "", 1, 3)
+        self.solo_engine([source, target])
+        self.player.hand = [source.id]
+        victim = self.engine._summon(self.enemy, target.id)
+        self.act("play", index=0, target=0)
+        self.assertEqual((victim.health, victim.attack), (2, 2))
+
+    def test_battlecry_sets_both_players_mana_crystals(self):
+        source = card("mana_equalizer", "MINION",
+                      "Cri de guerre : fait passer les cristaux de mana de chaque joueur à 1.", 3, 3)
+        self.solo_engine([source])
+        self.player.hand = [source.id]
+        self.player.max_mana = self.player.energy = 8
+        self.enemy.max_mana = self.enemy.energy = 6
+        self.act("play", index=0)
+        self.assertEqual((self.player.max_mana, self.player.energy), (1, 1))
+        self.assertEqual((self.enemy.max_mana, self.enemy.energy), (1, 1))
+
+    def test_generic_targeted_battlecries_set_stats_or_heal_from_health(self):
+        setter = card("stat_setter", "MINION",
+                      "Cri de guerre : fait passer l’ATQ et les PV d’un serviteur à 1.", 2, 2)
+        healer = card("health_harvester", "MINION",
+                      "Cri de guerre : détruit un serviteur et gagne ses points de vie.", 2, 2)
+        target = card("large_target", "MINION", "", 4, 5)
+        self.solo_engine([setter, healer, target])
+        self.player.hand = [setter.id, healer.id]
+        victim = self.engine._summon(self.enemy, target.id)
+        self.act("play", index=0, target=0)
+        self.assertEqual((victim.attack, victim.health), (1, 1))
+        self.player.resolve = 20
+        self.act("play", index=0, target=0)
+        self.assertEqual((victim.health, self.player.resolve), (0, 21))
+
+    def test_self_attack_trigger_can_damage_its_controller(self):
+        attacker = card("backlash_attacker", "MINION",
+                        "Chaque fois que ce serviteur attaque, inflige 2 points de dégâts à votre héros.", 2, 3)
+        self.solo_engine([attacker])
+        unit = self.engine._summon(self.player, attacker.id)
+        unit.ready = True
+        self.act("strike", index=0, target=HERO_TARGET)
+        self.assertEqual((self.player.resolve, self.enemy.resolve), (28, 28))
+
+    def test_assemble_builds_a_playable_minion_from_supported_text_halves(self):
+        assembler = catalog_card(card(
+            "assembler", "MINION", "Cri de guerre : vous assemblez un serviteur coûtant 4 cristaux.", 3, 3,
+        ))
+        base = DuelCard("Base", 4, "Cri de guerre : vous piochez une carte.", 2, 5,
+                        battlecry=Spell("draw", 1), collection_classes=frozenset({"MAGE"}))
+        side_a = DuelCard("Option A", 4, "Râle d’agonie : gagne 2 points d’armure.", 7, 1,
+                          deathrattle=Spell("armor", 2), collection_classes=frozenset({"MAGE"}))
+        side_b = DuelCard("Option B", 5, "Cri de guerre : gagne 3 points d’armure.", 1, 7,
+                          battlecry=Spell("armor", 3), collection_classes=frozenset({"MAGE"}))
+        self.cards[assembler.name] = assembler
+        self.cards.update({"assembly_base": base, "assembly_a": side_a, "assembly_b": side_b})
+        self.engine.cards.update(self.cards)
+        self.engine.summon_pools[RANDOM_MINION_POOL] = ("assembly_base", "assembly_a", "assembly_b")
+        self.engine.rng.choice = lambda options: options[0]
+        self.engine.rng.sample = lambda options, count: list(options)[:count]
+        self.player.hand = [assembler.name]
+
+        self.act("play", index=0)
+        self.assertTrue(self.engine.choice.assembly)
+        self.act("choose", index=0)
+
+        assembled_key = self.player.hand[0]
+        assembled = self.engine.cards[assembled_key]
+        self.assertEqual((assembled.name, assembled.cost, assembled.attack, assembled.health),
+                         ("Base", 4, 2, 5))
+        self.assertIsNone(assembled.battlecry)
+        self.assertEqual(assembled.deathrattle, Spell("draw", 1))
+        self.assertEqual(assembled.description, "Râle d’agonie : vous piochez une carte.")
+        self.assertEqual(self.player.last_discover_turn, -1)
+
+    def test_elise_crafts_a_two_effect_location_and_fires_geyser_on_final_use(self):
+        elise_source = card("TLC_100", "MINION",
+                            "Cri de guerre : si votre deck de départ contenait 10 cartes de coûts différents, "
+                            "crée un lieu personnalisé.", 3, 5)
+        elise = catalog_card(elise_source)
+        self.assertEqual(elise.battlecry, Spell("elise_craft", 10))
+        self.solo_engine([elise_source])
+        self.player.starting_deck = tuple(f"cost_{cost}" for cost in range(10))
+        for cost in range(10):
+            self.engine.cards[f"cost_{cost}"] = DuelCard(f"Coût {cost}", cost, "")
+        self.player.hand = [elise_source.id]
+        self.engine._resolve_effect(0, elise.battlecry, source_card=elise_source.id)
+        self.act("choose", index=0)  # lieu à 1 mana
+        self.act("choose", index=0)  # geyser
+        self.act("choose", index=0)  # armure
+        location_key = self.player.hand[-1]
+        location_card = self.engine.cards[location_key]
+        self.assertEqual((location_card.cost, location_card.health, location_card.spell.kind), (1, 2, "elise_location"))
+        self.assertEqual(location_card.deathrattle, Spell("enemy_team", 1))
+        self.engine._place_location(self.player, location_key)
+        enemy = self.engine.players[1]
+        enemy.resolve = 30
+        self.engine._activate_location(0, 0, None)
+        self.assertEqual((enemy.resolve, self.player.armor), (30, 3))
+        self.engine.turn += 4
+        self.engine._activate_location(0, 0, None)
+        self.assertEqual((enemy.resolve, self.player.armor), (29, 6))
+
+    def test_trailing_dragon_condition_wraps_a_targeted_battlecry(self):
+        source = card("dragon_corruptor", "MINION",
+                      "Cri de guerre : inflige 3 points de dégâts si vous avez un dragon en main.", 5, 4)
+        dragon = card("held_dragon", "MINION", "", 4, 4)
+        dragon.minion_types = ("DRAGON",)
+        self.solo_engine([source, dragon])
+        self.player.hand = [source.id, dragon.id]
+        self.act("play", index=0, target=HERO_TARGET)
+        self.assertEqual(self.enemy.resolve, 27)
+
+    def test_battlecry_buff_targets_the_declared_minion_tribe(self):
+        source = card("mech_caller", "MINION", "Cri de guerre : donne +2/+2 à un méca allié.", 2, 2)
+        mech = card("mech_target", "MINION", "", 1, 1)
+        mech.minion_types = ("MECHANICAL",)
+        other = card("plain_target", "MINION", "", 1, 1)
+        self.solo_engine([source, mech, other])
+        self.player.hand = [source.id]
+        chosen = self.engine._summon(self.player, mech.id)
+        self.act("play", index=0, target="own:0")
+        self.assertEqual((chosen.attack, chosen.health), (3, 3))
+
+    def test_all_minion_types_clause_compiles_as_a_shared_type(self):
+        unit = catalog_card(card("all_types", "MINION", "Ce serviteur est de tous les types.", 2, 2))
+        self.assertEqual(unit.minion_types, frozenset({"ALL"}))
+
+    def test_combo_can_buff_a_selected_friendly_minion(self):
+        combo = card("combo_buff", "MINION", "Combo : donne +2 ATQ à un serviteur allié.", 2, 2)
+        ally = card("combo_buff_target", "MINION", "", 1, 1)
+        self.solo_engine([combo, ally])
+        self.player.cards_played = 1
+        self.player.hand = [combo.id]
+        selected = self.engine._summon(self.player, ally.id)
+        self.act("play", index=0, target="own:0")
+        self.assertEqual(selected.attack, 3)
+
+    def test_generic_targeted_battlecry_can_swap_minion_stats(self):
+        source = card("stat_alchemist", "MINION", "Cri de guerre : échange l’ATQ et les PV d’un serviteur.", 2, 2)
+        target = card("stat_target", "MINION", "", 4, 2)
+        self.solo_engine([source, target])
+        self.player.hand = [source.id]
+        unit = self.engine._summon(self.enemy, target.id)
+        self.act("play", index=0, target=0)
+        self.assertEqual((unit.attack, unit.health), (2, 4))
+
+    def test_generic_adjacent_buff_resolves_after_placement(self):
+        middle = card("middle", "MINION",
+                      "Cri de guerre : donne +1/+1 et Provocation aux serviteurs adjacents.", 1, 2)
+        ally = card("ally", "MINION", "", 1, 2)
+        self.solo_engine([middle, ally])
+        first = self.engine._summon(self.player, ally.id)
+        self.engine._summon(self.player, ally.id)
+        third = self.engine._summon(self.player, ally.id)
+        self.player.hand = [middle.id]
+        self.act("play", index=0, position=2)
+        self.assertFalse(first.granted_taunt)
+        for neighbor in (self.player.board[1], third):
+            self.assertEqual((neighbor.attack, neighbor.health), (2, 3))
+            self.assertTrue(neighbor.granted_taunt)
+
+    def test_trial_battlecry_builds_a_spell_from_the_chosen_components(self):
+        kazakus = card("CAP_405", "MINION",
+                       "Cri de guerre : vous organisez un simulacre de procès, puis choisissez sa durée !", 3, 3)
+        self.solo_engine([kazakus])
+        self.player.hand = [kazakus.id]
+        with patch.object(self.engine.rng, "sample", side_effect=lambda options, count: sorted(options)[-count:]):
+            self.act("play", index=0, position=0)
+            self.act("choose", index=self.engine.choice.offered_cards.index("duel_trial_effect:8"))
+            self.act("choose", index=self.engine.choice.offered_cards.index("duel_trial_effect:7"))
+        self.act("choose", index=0)
+        self.player.resolve = 12
+        self.act("play", index=0)
+        self.assertEqual(self.player.resolve, 24)
+        lord = self.player.board[-1]
+        self.assertEqual((lord.attack, lord.health), (3, 9))
+        lord.health = 0
+        self.engine._resolve_deaths()
+        self.assertEqual([unit.card_id for unit in self.player.board[1:]], ["duel_trial_voidwalker"] * 3)
+
+    def test_spell_composition_chooses_distinct_effects_then_schedules_the_result(self):
+        self.solo_engine([])
+        self.engine.cards.update({
+            "armor_option": DuelCard("Armure", 0, "Gagne 3 armure.", spell=Spell("armor", 3)),
+            "draw_option": DuelCard("Pioche", 0, "Pioche une carte.", spell=Spell("draw", 1)),
+            "delay_option": DuelCard("Sort différé", 2, "Au début de votre prochain tour.",
+                                     effect="catalog_spell", spell=Spell("scheduled_sequence", 1)),
+        })
+        self.player.hand = []
+        self.player.deck = ["damage", "damage"]
+        self.engine._offer_spell_composition(
+            0, SpellComposition(("armor_option", "draw_option"), ("delay_option",), 2),
+        )
+        self.act("choose", index=self.engine.choice.offered_cards.index("armor_option"))
+        self.assertEqual(self.engine.choice.offered_cards, ("draw_option",))
+        self.act("choose", index=0)
+        self.assertEqual(self.engine.choice.offered_cards, ("delay_option",))
+        self.act("choose", index=0)
+        self.assertEqual(len(self.player.hand), 1)
+        self.act("play", index=0)
+        self.assertEqual(self.player.armor, 0)
+        self.assertEqual(self.player.energy, 8)
+        self.act("end")
+        self.engine.apply(1, {"kind": "end", "revision": self.engine.revision})
+        self.assertEqual(self.player.armor, 3)
+        self.assertEqual(self.player.hand, ["damage", "damage"])
+
+    def test_scheduled_effect_waits_for_the_requested_controller_starts(self):
+        source = card("source", "SPELL", "Vous gagnez 1 point d’armure.")
+        self.solo_engine([source])
+        self.player.next_turn_effects.append(ScheduledEffect(source.id, Spell("armor", 3), starts_remaining=2))
+        for before, after in ((0, 0), (0, 3), (3, 3)):
+            self.act("end")
+            self.assertEqual(self.player.armor, before)
+            self.engine.apply(1, {"kind": "end", "revision": self.engine.revision})
+            self.assertEqual(self.player.armor, after)
+        self.assertEqual(self.player.next_turn_effects, [])
+
+    def test_generic_conditional_battlecry_buffs_before_copying_source(self):
+        source = card("source", "MINION",
+                      "Cri de guerre : si vous avez 10 PV ou moins, gagne +5/+5 et invoque une copie de ce serviteur.",
+                      2, 2)
+        self.solo_engine([source])
+        self.player.hand = [source.id, source.id]
+        self.act("play", index=0, position=0)
+        self.assertEqual([(unit.attack, unit.health) for unit in self.player.board], [(2, 2)])
+        self.player.resolve = 10
+        self.act("play", index=0, position=1)
+        self.assertEqual([(unit.attack, unit.health) for unit in self.player.board], [(2, 2), (7, 7), (7, 7)])
+
+    def test_generic_cast_trigger_fires_only_for_its_school(self):
+        watcher = card("watcher", "MINION",
+                       "Une fois que vous avez lancé un sort de feu, vous obtenez un Élémentaire aléatoire.", 1, 2)
+        flame = card("flame", "SPELL", "Vous gagnez 1 point d’armure.")
+        frost = card("frost", "SPELL", "Vous gagnez 1 point d’armure.")
+        flame.spell_school = "FIRE"
+        frost.spell_school = "FROST"
+        elemental = card("elemental", "MINION", "", 1, 1)
+        elemental.minion_types = ["ELEMENTAL"]
+        self.solo_engine([watcher, flame, frost, elemental])
+        self.engine.summon_pools[("random_tribe:ELEMENTAL", 0)] = (elemental.id,)
+        self.engine._summon(self.player, watcher.id)
+        self.player.hand = [frost.id, flame.id]
+        self.act("play", index=0)
+        self.assertEqual(self.player.hand, [flame.id])
+        self.act("play", index=0)
+        self.assertEqual(self.player.hand, [elemental.id])
+
+    def test_generic_generation_filters_spell_class_and_discounts_generated_copy(self):
+        source = card("source", "SPELL",
+                      "Vous obtenez un sort de mage aléatoire. Il coûte (2) cristaux de moins.")
+        mage = card("mage", "SPELL", "Vous piochez une carte.")
+        priest = card("priest", "SPELL", "Vous piochez une carte.")
+        mage.cost = 4
+        priest.card_class = "PRIEST"
+        catalog = {entry.id: entry for entry in (source, mage, priest)}
+        _, _, pools = inspect_deck(Deck(0, "Test", "MAGE", [source.id]), catalog)
+        self.assertIn(mage.id, pools[("random_class_spell:MAGE", 0)])
+        self.assertNotIn(priest.id, pools[("random_class_spell:MAGE", 0)])
+        self.solo_engine([source, mage, priest])
+        self.engine.summon_pools.update(pools)
+        self.player.hand = [source.id]
+        self.act("play", index=0)
+        self.assertEqual(len(self.player.hand), 1)
+        self.assertEqual(self.engine.cards[self.player.hand[0]].cost, 2)
+        self.assertEqual(self.engine.cards[mage.id].cost, 4)
+
+    def test_generic_recruit_checks_cost_and_does_not_play_battlecry(self):
+        recruit = card("recruit", "SPELL",
+                       "Vous gagnez 6 points d’armure. Invoque un serviteur coûtant (4) cristaux ou moins de votre deck.")
+        expensive = card("expensive", "MINION", "", 4, 4)
+        expensive.cost = 5
+        eligible = card("eligible", "MINION", "Cri de guerre : invoque une copie de ce serviteur.", 1, 2)
+        self.solo_engine([recruit, expensive, eligible])
+        self.player.deck = [eligible.id, expensive.id]
+        self.player.hand = [recruit.id, eligible.id]
+        self.act("play", index=0)
+        self.assertEqual(self.player.armor, 6)
+        self.assertEqual(self.player.deck, [expensive.id])
+        self.assertEqual([unit.card_id for unit in self.player.board], [eligible.id])
+        self.act("play", index=0, position=1)
+        self.assertEqual([unit.card_id for unit in self.player.board], [eligible.id] * 3)
+
+    def test_end_turn_random_buff_filters_wounds_tribe_and_source(self):
+        supporter = card("supporter", "MINION",
+                         "À la fin de votre tour, donne +2/+3 à un autre Dragon allié blessé aléatoire.", 1, 3)
+        dragon = card("dragon", "MINION", "", 1, 3)
+        outsider = card("outsider", "MINION", "", 1, 3)
+        supporter.minion_types = dragon.minion_types = ["DRAGON"]
+        self.solo_engine([supporter, dragon, outsider])
+        source = self.engine._summon(self.player, supporter.id)
+        injured = self.engine._summon(self.player, dragon.id)
+        healthy = self.engine._summon(self.player, dragon.id)
+        other = self.engine._summon(self.player, outsider.id)
+        source.health = injured.health = other.health = 2
+        self.act("end")
+        self.assertEqual([(unit.attack, unit.health) for unit in (source, injured, healthy, other)],
+                         [(1, 2), (3, 5), (1, 3), (1, 2)])
+
+    def test_generic_cost_discount_counts_deaths_on_both_sides(self):
+        recruit = card("recruit", "MINION",
+                       "Coûte (1) cristaux de moins pour chaque serviteur mort pendant ce tour.\n"
+                       "Cri de guerre : vous piochez une carte.", 3, 3)
+        recruit.cost = 5
+        fodder = card("fodder", "MINION", "", 1, 1)
+        self.solo_engine([recruit, fodder])
+        self.player.hand = [recruit.id]
+        self.player.deck = [fodder.id]
+        self.engine._summon(self.player, fodder.id).health = 0
+        self.engine._summon(self.enemy, fodder.id).health = 0
+        self.engine._resolve_deaths()
+        self.act("play", index=0, position=0)
+        self.assertEqual(self.player.energy, 7)
+        self.assertEqual(self.player.hand, [fodder.id])
+
+    def test_generic_start_turn_destroy_checks_controller_and_skips_destroyed_triggers(self):
+        sweeper = card("sweeper", "MINION", "Au début de votre tour, détruit TOUS les serviteurs.", 0, 7)
+        pinger = card("pinger", "MINION", "Au début de votre tour, inflige 4 points de dégâts au héros adverse.", 1, 2)
+        self.solo_engine([sweeper, pinger])
+        self.engine._summon(self.player, sweeper.id)
+        self.engine._summon(self.player, pinger.id)
+        self.engine._summon(self.enemy, pinger.id)
+        seat = self.engine.active
+        self.act("end")
+        self.assertEqual(len(self.player.board), 2)
+        self.assertEqual(self.player.resolve, 26)
+        self.engine.apply(1 - seat, {"kind": "end", "revision": self.engine.revision})
+        self.assertEqual(self.player.board, [])
+        self.assertEqual(self.enemy.board, [])
+        self.assertEqual(self.enemy.resolve, 30)
+
+    def test_generic_end_turn_effects_buff_hand_and_damage_opponent(self):
+        supporter = card("supporter", "MINION",
+                         "À la fin de votre tour, donne +2/+3 à chaque serviteur dans votre main.", 1, 2)
+        attacker = card("attacker", "MINION",
+                        "À la fin de votre tour, inflige 4 points de dégâts au héros adverse.", 2, 2)
+        reserve = card("reserve", "MINION", "", 1, 1)
+        self.solo_engine([supporter, attacker, reserve])
+        self.engine._summon(self.player, supporter.id)
+        self.engine._summon(self.player, attacker.id)
+        self.player.hand = [reserve.id]
+        self.act("end")
+        buffed = self.engine.cards[self.player.hand[0]]
+        self.assertEqual((buffed.attack, buffed.health), (3, 4))
+        self.assertEqual(self.enemy.resolve, 26)
+
+    def test_generic_deathrattle_spell_replays_effect_without_killing_target(self):
+        coinbearer = card("coinbearer", "MINION", "Râle d’agonie : vous obtenez une carte La Pièce.", 1, 2)
+        trigger = card("rattle_replay", "SPELL", "Déclenche le Râle d’agonie d’un serviteur allié.")
+        self.solo_engine([coinbearer, trigger])
+        unit = self.engine._summon(self.player, coinbearer.id)
+        self.player.hand = [trigger.id]
+        self.act("play", index=0, target="own:0")
+        self.assertEqual(self.player.hand, [COIN])
+        self.assertIs(self.player.board[0], unit)
+
+    def test_generic_summon_sequence_uses_distinct_cost_pools_in_order(self):
+        summoner = card("generic_summoner", "SPELL",
+                        "Invoque deux serviteurs aléatoires avec Provocation coûtant respectivement 1 et 3 cristaux.")
+        first = card("generic_first", "MINION", "Provocation", 1, 2)
+        second = card("generic_second", "MINION", "Provocation", 2, 4)
+        second.cost = 3
+        self.solo_engine([summoner, first, second])
+        self.engine.summon_pools.update({("taunt_exact", 1): (first.id,), ("taunt_exact", 3): (second.id,)})
+        self.player.hand = [summoner.id]
+        self.act("play", index=0)
+        self.assertEqual([unit.card_id for unit in self.player.board], [first.id, second.id])
+
+    def test_generic_damage_trigger_draws_on_lethal_hit_but_not_through_shield(self):
+        source = card("generic_damaged_draw", "MINION",
+                      "Chaque fois que ce serviteur subit des dégâts, vous piochez une carte.", 1, 2)
+        fuel = card("generic_damage_draw_fuel", "MINION", "", 1, 1)
+        self.solo_engine([source, fuel])
+        unit = self.engine._summon(self.player, source.id)
+        unit.shield = True
+        self.player.deck = [fuel.id]
+        self.player.hand = []
+        self.engine._damage_unit(unit, 2)
+        self.engine._resolve_deaths()
+        self.assertEqual(self.player.hand, [])
+        self.engine._damage_unit(unit, 2)
+        self.engine._resolve_deaths()
+        self.assertEqual(self.player.hand, [fuel.id])
+        self.assertEqual(self.player.board, [])
+
+    def test_generic_damage_observer_gains_attack_when_any_minion_is_damaged(self):
+        watcher = card("generic_damage_observer", "MINION",
+                       "Chaque fois qu'un serviteur subit des dégâts, gagne +1 ATQ.", 2, 4)
+        victim = card("generic_damage_victim", "MINION", "", 1, 4)
+        self.solo_engine([watcher, victim])
+        observer = self.engine._summon(self.player, watcher.id)
+        enemy = self.engine._summon(self.enemy, victim.id)
+        self.engine._damage_unit(enemy, 2)
+        self.engine._resolve_deaths()
+        self.assertEqual((observer.attack, enemy.health), (3, 2))
+
+    def test_generic_damage_reflection_uses_damage_that_reached_the_minion(self):
+        reflector = card("generic_damage_reflector", "MINION",
+                         "Chaque fois que ce serviteur subit des dégâts, inflige le même montant de dégâts à votre héros.",
+                         1, 3)
+        self.solo_engine([reflector])
+        unit = self.engine._summon(self.player, reflector.id)
+        unit.shield = True
+        self.engine._damage_unit(unit, 3)
+        self.engine._resolve_deaths()
+        self.assertEqual(self.player.resolve, 30)
+        self.engine._damage_unit(unit, 2)
+        self.engine._resolve_deaths()
+        self.assertEqual((self.player.resolve, unit.health), (28, 1))
+
+    def test_generic_start_turn_attack_setter_uses_the_source_minion(self):
+        setter = card("generic_start_attack", "MINION",
+                      "Au début de votre tour, porte l'attaque de ce serviteur à 3.", 0, 3)
+        self.solo_engine([setter])
+        unit = self.engine._summon(self.player, setter.id)
+        unit.attack = 1
+        self.engine._run_board_triggers(self.player, unit, "start_turn")
+        self.assertEqual(unit.attack, 3)
+
+    def test_generic_opponent_spell_trigger_buffs_its_source_minion(self):
+        watcher = card("generic_spell_watcher", "MINION",
+                       "Chaque fois que votre adversaire lance un sort, gagne +1 ATQ.", 1, 3)
+        bolt = card("generic_spell_bolt", "SPELL", "Inflige 1 point de dégâts.")
+        self.solo_engine([watcher, bolt])
+        source = self.engine._summon(self.engine.players[1 - self.engine.active], watcher.id)
+        self.player.hand = [bolt.id]
+        self.act("play", index=0, target=HERO_TARGET)
+        self.assertEqual(source.attack, 2)
+
+    def test_generic_targetless_heal_restores_its_controller(self):
+        healing = card("generic_targetless_heal", "SPELL", "Rend 3 points de vie.")
+        self.solo_engine([healing])
+        self.player.resolve = 20
+        self.player.hand = [healing.id]
+        self.act("play", index=0)
+        self.assertEqual(self.player.resolve, 23)
+
+    def test_lifesteal_weapon_heals_hero_from_combat_damage(self):
+        weapon = card("generic_lifesteal_weapon", "WEAPON", "Vol de vie", 2, 2)
+        self.solo_engine([weapon])
+        self.player.resolve = 20
+        self.player.hand = [weapon.id]
+        self.act("play", index=0)
+        self.act("strike", index=HERO_TARGET, target=HERO_TARGET)
+        self.assertEqual(self.player.resolve, 22)
+
+    def test_generic_end_turn_draw_uses_the_existing_trigger_loop(self):
+        drawer = card("generic_end_turn_draw", "MINION",
+                      "Vous piochez une carte à la fin de votre tour.", 1, 2)
+        fuel = card("generic_end_turn_draw_fuel", "MINION", "", 1, 1)
+        self.solo_engine([drawer, fuel])
+        self.engine._summon(self.player, drawer.id)
+        self.player.hand = []
+        self.player.deck = [fuel.id]
+        self.act("end")
+        self.assertEqual(self.player.hand, [fuel.id])
+
+    def test_generic_battlecry_returns_selected_ally_without_deathrattle(self):
+        caller = card("generic_bounce_battlecry", "MINION",
+                      "Cri de guerre : renvoie un serviteur allié du champ de bataille et le place dans votre main.",
+                      2, 2)
+        ally = card("generic_bounce_ally", "MINION", "", 1, 2)
+        self.solo_engine([caller, ally])
+        self.engine._summon(self.player, ally.id)
+        self.player.hand = [caller.id]
+        self.act("play", index=0, target="own:0")
+        self.assertEqual(self.player.hand, [ally.id])
+        self.assertEqual([unit.card_id for unit in self.player.board], [caller.id])
+
+    def test_random_damage_to_two_enemy_minions_uses_generic_multi_hit(self):
+        spell = card("generic_multi_hit", "SPELL",
+                     "Inflige 2 points de dégâts à deux serviteurs adverses aléatoires.")
+        victim = card("generic_multi_hit_victim", "MINION", "", 1, 8)
+        self.solo_engine([spell, victim])
+        self.engine._summon(self.enemy, victim.id)
+        self.player.hand = [spell.id]
+        self.act("play", index=0)
+        self.assertEqual(self.enemy.board[0].health, 4)
+
+    def test_split_enemy_damage_accepts_all_adversaries_wording(self):
+        spell = card("generic_split_damage", "SPELL",
+                     "Inflige 3 points de dégâts répartis de façon aléatoire entre tous les adversaires.")
+        self.solo_engine([spell])
+        self.player.hand = [spell.id]
+        self.act("play", index=0)
+        self.assertEqual(self.enemy.resolve, 27)
+
+    def test_generic_attack_aura_applies_while_its_source_is_present(self):
+        aura = card("generic_attack_aura", "MINION", "Vos autres serviteurs ont +1 ATQ.", 1, 3)
+        ally = card("generic_aura_ally", "MINION", "", 2, 2)
+        self.solo_engine([aura, ally])
+        self.engine._summon(self.player, aura.id)
+        unit = self.engine._summon(self.player, ally.id)
+        owner = self.engine.players.index(self.player)
+        self.assertEqual(self.engine._unit_attack(owner, unit), 3)
+        self.player.board[0].silenced = True
+        self.assertEqual(self.engine._unit_attack(owner, unit), 2)
+
+    def test_generic_minion_buff_composes_attack_health_and_taunt(self):
+        spell = card("generic_buff_stats", "SPELL", "Confère Provocation et +2/+3 à un serviteur.")
+        ally = card("generic_buff_target", "MINION", "", 1, 1)
+        self.solo_engine([spell, ally])
+        unit = self.engine._summon(self.player, ally.id)
+        self.player.hand = [spell.id]
+        self.act("play", index=0, target="own:0")
+        self.assertEqual((unit.attack, unit.health, unit.max_health, unit.granted_taunt), (3, 4, 4, True))
+
+    def test_generic_end_turn_randomly_buffs_another_friendly_minion(self):
+        source_card = card("generic_random_buff_source", "MINION",
+                           "À la fin de votre tour, donne +1 ATQ à un autre serviteur allié aléatoire.", 1, 3)
+        ally_a = card("generic_random_buff_a", "MINION", "", 1, 2)
+        ally_b = card("generic_random_buff_b", "MINION", "", 2, 2)
+        self.solo_engine([source_card, ally_a, ally_b])
+        source = self.engine._summon(self.player, source_card.id)
+        first = self.engine._summon(self.player, ally_a.id)
+        second = self.engine._summon(self.player, ally_b.id)
+        self.engine._run_board_triggers(self.player, source, "end_turn")
+        self.assertEqual((source.attack, first.attack + second.attack), (1, 4))
+
+    def test_generic_draw_trigger_discounts_the_drawn_card(self):
+        discount = card("generic_draw_discount", "MINION",
+                        "Chaque fois que vous piochez une carte, réduit son coût de (1) cristaux.", 1, 3)
+        fuel = card("generic_draw_discount_fuel", "MINION", "", 1, 2)
+        fuel.cost = 4
+        self.solo_engine([discount, fuel])
+        self.engine._summon(self.player, discount.id)
+        self.player.hand = []
+        self.engine._receive_drawn(self.player, fuel.id)
+        self.assertEqual(self.engine.cards[self.player.hand[0]].cost, 3)
+
+    def test_generic_discard_event_buffs_its_source_minion(self):
+        grower = card("generic_discard_grower", "MINION",
+                      "Chaque fois que vous vous défaussez d'une carte, gagne +2/+1.", 1, 3)
+        fuel = card("generic_discard_fuel", "MINION", "", 1, 2)
+        self.solo_engine([grower, fuel])
+        source = self.engine._summon(self.player, grower.id)
+        self.player.hand = [fuel.id]
+        self.engine._discard_random_cards((self.player,), 1)
+        self.assertEqual((source.attack, source.health), (3, 4))
+
+    def test_generic_spell_event_can_summon_and_generate(self):
+        totem = card("generic_spell_totem", "MINION",
+                     "Chaque fois que vous lancez un sort, invoque un totem de base aléatoire.", 1, 3)
+        fireball = card("generic_spell_fireball", "MINION",
+                        "Chaque fois que vous lancez un sort, ajoute un sort boule de feu dans votre main.", 1, 3)
+        spell = card("generic_spell_event_source", "SPELL", "Inflige 1 point de dégâts.")
+        self.solo_engine([totem, fireball, spell])
+        self.engine._summon(self.player, totem.id)
+        self.engine._summon(self.player, fireball.id)
+        self.player.hand = [spell.id]
+        self.act("play", index=0, target=HERO_TARGET)
+        self.assertEqual(len(self.player.board), 3)
+        self.assertEqual(self.player.hand, ["CS2_029"])
+
+    def test_generic_draw_event_buffs_and_summons_by_reusable_trigger(self):
+        grower = card("generic_draw_grower", "MINION",
+                      "Chaque fois que vous piochez une carte, gagne +1/+1.", 1, 2)
+        summoner = card("generic_draw_summoner", "MINION",
+                        "Chaque fois que vous piochez une carte,& invoque un Démon 1/1 avec Ruée.", 1, 2)
+        fuel = card("generic_draw_trigger_fuel", "MINION", "", 1, 1)
+        self.solo_engine([grower, summoner, fuel])
+        source = self.engine._summon(self.player, grower.id)
+        self.engine._summon(self.player, summoner.id)
+        self.player.hand = []
+        self.engine._receive_drawn(self.player, fuel.id)
+        summoned = self.player.board[-1]
+        self.assertEqual((source.attack, source.health), (2, 3))
+        self.assertEqual(self.engine._keywords(summoned), frozenset({"RUSH"}))
+        self.assertIn("DEMON", self.engine.cards[summoned.card_id].minion_types)
+
+    def test_generic_opponent_draw_trigger_adds_fixed_cost_copy(self):
+        watcher = card("generic_opponent_draw_copy", "MINION",
+                       "Chaque fois que votre adversaire pioche une carte, en ajoute une copie coûtant (2) cristaux dans votre main.",
+                       1, 3)
+        fuel = card("generic_opponent_draw_fuel", "MINION", "", 1, 1)
+        fuel.cost = 4
+        self.solo_engine([watcher, fuel])
+        self.engine._summon(self.player, watcher.id)
+        self.player.hand = []
+        self.enemy.hand = []
+        self.engine._receive_drawn(self.enemy, fuel.id)
+        self.assertEqual(self.enemy.hand, [fuel.id])
+        self.assertEqual(self.engine.cards[self.player.hand[0]].cost, 2)
+
+    def test_generic_combo_stats_scale_with_other_cards_played_this_turn(self):
+        combo = card("generic_combo_growth", "MINION",
+                     "Combo : gagne +2/+2 pour chaque autre carte que vous avez jouée pendant ce tour.", 1, 1)
+        self.solo_engine([combo])
+        self.player.cards_played = 1
+        self.player.hand = [combo.id]
+        self.act("play", index=0)
+        unit = self.player.board[0]
+        self.assertEqual((unit.attack, unit.health), (3, 3))
+
+    def test_generic_combo_can_summon_a_defias_bandit(self):
+        combo = card("generic_combo_defias", "MINION", "Combo : invoque un bandit défias 2/1.", 2, 2)
+        self.solo_engine([combo])
+        self.player.cards_played = 1
+        self.player.hand = [combo.id]
+        self.act("play", index=0)
+        self.assertEqual([self.engine.cards[unit.card_id].name for unit in self.player.board],
+                         [combo.name, "Bandit défias"])
+
+    def test_generic_class_discover_resolves_french_class_list(self):
+        source = card("generic_class_discover", "MINION",
+                      "Cri de guerre : découvre une carte de chasseur, paladin ou guerrier.", 2, 2)
+        compiled = catalog_card(source)
+        self.assertEqual(compiled.battlecry, Spell("discover_classes", 3, token="HUNTER PALADIN WARRIOR"))
+
+    def test_generic_battlecry_discards_a_requested_number_of_random_cards(self):
+        source = card("generic_discard_two", "MINION",
+                      "Charge. Cri de guerre : vous vous défaussez de deux cartes aléatoires.", 4, 3)
+        source.mechanics = ["CHARGE"]
+        first = card("generic_discard_two_first", "MINION", "", 1, 1)
+        second = card("generic_discard_two_second", "MINION", "", 1, 1)
+        self.solo_engine([source, first, second])
+        self.player.hand = [source.id, first.id, second.id]
+        self.act("play", index=0)
+        self.assertEqual(self.player.hand, [])
+
+    def test_generic_next_card_discounts_filter_secret_combo_and_elemental(self):
+        secret_setter = card("generic_secret_setter", "MINION",
+                             "Cri de guerre : le prochain Secret que vous jouez pendant ce tour coûte (1) cristaux.",
+                             1, 2)
+        combo_setter = card("generic_combo_setter", "MINION",
+                            "Cri de guerre : la prochaine carte avec Combo que vous jouez pendant ce tour "
+                            "coûte (2) cristaux de moins.", 1, 2)
+        elemental_setter = card("generic_elemental_setter", "MINION",
+                                "Cri de guerre : le prochain élémentaire que vous jouez coûte (1) cristaux de moins.",
+                                1, 2)
+        secret = card("generic_discounted_secret", "SPELL",
+                      "Secret : quand votre adversaire joue un serviteur, le contre.")
+        secret.cost = 3
+        combo = card("generic_discounted_combo", "MINION", "Combo : gagne +1 ATQ.", 1, 1)
+        combo.cost = 3
+        elemental = card("generic_discounted_elemental", "MINION", "", 2, 2)
+        elemental.cost = 4
+        elemental.minion_types = ["ELEMENTAL"]
+        self.solo_engine([secret_setter, combo_setter, elemental_setter, secret, combo, elemental])
+        self.player.hand = [secret_setter.id, combo_setter.id, elemental_setter.id, secret.id, combo.id,
+                            elemental.id]
+        for _ in range(3):
+            self.act("play", index=0)
+        self.act("play", index=0)
+        self.act("play", index=0)
+        self.act("play", index=0)
+        self.assertEqual(self.player.energy, 2)
+        self.assertEqual(self.player.next_card_type_discounts, {})
+
+    def test_generic_minion_play_trigger_draws_and_can_modify_the_played_minion(self):
+        watcher = card("generic_watch_draw", "MINION", "Une fois que vous avez joué un serviteur, vous piochez une carte.", 1, 3)
+        pinger = card("generic_watch_damage", "MINION", "Une fois que vous avez joué un serviteur, lui inflige 1 point de dégâts.", 1, 3)
+        recruit = card("generic_watch_recruit", "MINION", "", 2, 4)
+        self.solo_engine([watcher, pinger, recruit])
+        self.engine._summon(self.player, watcher.id)
+        self.engine._summon(self.player, pinger.id)
+        self.player.deck = [recruit.id]
+        self.player.hand = [recruit.id]
+        self.act("play", index=0)
+        self.assertEqual(self.player.hand, [recruit.id])
+        self.assertEqual([unit.health for unit in self.player.board], [3, 3, 3])
+
+    def test_filtered_draw_applies_stat_bonus_to_drawn_copy_only(self):
+        source = card("generic_buffed_tutor", "SPELL", "Vous piochez un serviteur avec Provocation. Lui donne +2/+2.")
+        guard = card("tutor_buff_guard", "MINION", "Provocation", 1, 3)
+        guard.mechanics = ("TAUNT",)
+        self.solo_engine([source, guard])
+        self.player.hand = [source.id, guard.id]
+        self.player.deck = [guard.id]
+        self.act("play", index=0)
+        original, drawn = (self.engine.cards[key] for key in self.player.hand)
+        self.assertEqual((original.attack, original.health), (1, 3))
+        self.assertEqual((drawn.attack, drawn.health), (3, 5))
+
+    def test_filtered_draw_uses_tribes_and_keywords_without_card_ids(self):
+        tutor = card("generic_tribe_tutor", "SPELL", "Vous piochez 2 Murlocs dans votre deck.")
+        shield_tutor = card("generic_keyword_tutor", "SPELL", "Vous piochez un serviteur avec Bouclier divin.")
+        murloc = card("generic_tutor_murloc", "MINION", "", 1, 1)
+        murloc.minion_types = ["MURLOC"]
+        shield = card("generic_tutor_shield", "MINION", "Bouclier divin", 1, 1)
+        shield.mechanics = ("DIVINE_SHIELD",)
+        self.solo_engine([tutor, shield_tutor, murloc, shield])
+        self.player.hand = [tutor.id, shield_tutor.id]
+        self.player.deck = [murloc.id, shield.id, murloc.id]
+        self.act("play", index=0)
+        self.assertEqual(self.player.hand, [shield_tutor.id, murloc.id, murloc.id])
+        self.act("play", index=0)
+        self.assertEqual(self.player.hand[-1], shield.id)
+        self.assertEqual(self.player.fatigue, 0)
+
+    def test_composed_spell_runs_catalog_actions_in_order_without_a_card_id_rule(self):
+        source = card("composed_damage_and_draw", "SPELL", "Inflige 3 points de dégâts. Vous piochez une carte.")
+        fuel = card("composed_fuel", "MINION", "", 1, 1)
+        self.solo_engine([source, fuel])
+        self.player.hand = [source.id]
+        self.player.deck = [fuel.id]
+        with self.assertRaises(ValueError):
+            self.act("play", index=0)
+        self.assertEqual(self.player.deck, [fuel.id])
+        self.act("play", index=0, target=HERO_TARGET)
+        self.assertEqual(self.enemy.resolve, 27)
+        self.assertEqual(self.player.hand, [fuel.id])
+
+    def test_aya_replaces_coins_and_the_jade_coin_summons_a_golem(self):
+        aya = card("JAIL_504", "MINION", "Vous jouez toujours en deuxième.\nCri de guerre : choisissez une "
+                   "contrefaçon améliorée pour remplacer vos cartes La pièce pendant cette partie. Vous en obtenez 3.", 6, 3)
+        self.solo_engine([aya])
+        self.player.hand = [aya.id, COIN]
+        self.player.deck = [COIN]
+        self.act("play", index=0)
+        self.act("choose", index=0)
+        self.assertEqual(self.player.hand, ["JAIL_504t"] * 4)
+        self.assertEqual(self.player.deck, ["JAIL_504t"])
+        energy = self.player.energy
+        self.act("play", index=0)
+        self.assertEqual(self.player.energy, energy + 1)
+        self.assertEqual(self.player.jade_golems_summoned, 1)
+
+    def test_shaladrassil_corrupts_only_after_paying_more_mana_while_it_is_held(self):
+        source = card("EDR_846", "SPELL", "Vous obtenez les 5 cartes de Rêve. Elles sont corrompues si vous avez "
+                      "joué une carte de coût supérieur avec cette carte en main !")
+        source.cost = 3
+        expensive = card("shaladrassil_expensive", "MINION", "", 4, 4)
+        expensive.cost = 4
+        for corrupted in (False, True):
+            with self.subTest(corrupted=corrupted):
+                self.solo_engine([source, expensive])
+                self.player.hand = [source.id, expensive.id]
+                self.player.energy = 10
+                if corrupted:
+                    self.act("play", index=1)
+                self.act("play", index=0)
+                prefix = "EDR_846t" if corrupted else "DREAM_0"
+                self.assertEqual(len([key for key in self.player.hand if key.startswith(prefix)]), 5)
+
+    def test_archaedas_creates_a_weapon_that_casts_the_discovered_spell(self):
+        source = card("BE_055", "MINION", "Cri de guerre : découvre un sort. Le transforme en une arme 3/3 "
+                      "de même coût, qui lance ce sort à chaque attaque.", 4, 4)
+        spell = card("archaedas_draw", "SPELL", "Vous piochez une carte.")
+        fuel = card("archaedas_fuel", "MINION", "", 1, 1)
+        self.solo_engine([source, spell, fuel])
+        self.engine.summon_pools[CLASS_SPELL_POOL] = (spell.id,)
+        self.player.deck = [fuel.id]
+        self.player.hand = [source.id]
+        self.act("play", index=0)
+        self.act("choose", index=0)
+        weapon = self.engine.cards[self.player.hand[0]]
+        self.assertEqual((weapon.effect, weapon.cost, weapon.attack, weapon.health), ("weapon", 1, 3, 3))
+        self.act("play", index=0)
+        self.act("hero_strike", target=HERO_TARGET)
+        self.assertEqual(self.player.hand, [fuel.id])
+        self.assertEqual((self.enemy.resolve, self.player.durability), (27, 2))
+
+    def test_scion_gains_one_bonus_for_each_distinct_rune_on_the_selected_card(self):
+        source = card("BE_298", "MINION", "Cri de guerre : découvre une carte avec une rune de sang, de givre ou "
+                      "impie. Selon votre choix, gagne Vol de vie, Réincarnation ou Ruée.", 2, 2)
+        spell = card("scion_rune_test", "SPELL", "Vous piochez une carte.")
+        spell.rune_cost = {"blood": 1, "unholy": 1}
+        self.solo_engine([source, spell])
+        self.engine.summon_pools[("discover_rune_card", 0)] = (spell.id,)
+        self.player.hand = [source.id]
+        self.act("play", index=0)
+        self.act("choose", index=0)
+        self.assertEqual(self.player.hand, [spell.id])
+        self.assertEqual(self.engine._keywords(self.player.board[0]), {"LIFESTEAL", "RUSH"})
+        self.assertTrue(self.player.board[0].ready)
+
+    def test_skeleton_key_refresh_costs_health_without_counting_as_discovery(self):
+        key = card("JAIL_319", "SPELL", "Découvre un sort ou actualise vos choix. "
+                   "(20 % de chances de subir 5 points de dégâts à chaque actualisation !)")
+        spell = card("skeleton_key_option", "SPELL", "Vous piochez une carte.")
+        self.solo_engine([key, spell])
+        self.engine.summon_pools[CLASS_SPELL_POOL] = (spell.id,)
+        self.player.hand = [key.id]
+        self.player.forbidden_sequence_remaining = 2
+        self.act("play", index=0)
+        with patch.object(self.engine.rng, "randrange", return_value=0):
+            self.act("choose", index=1)
+        self.assertEqual(self.player.resolve, 25)
+        self.assertEqual(self.player.forbidden_sequence_remaining, 2)
+        self.act("choose", index=0)
+        self.assertEqual(self.player.hand, [spell.id])
+        self.assertEqual(self.player.forbidden_sequence_remaining, 1)
+
+    def test_alakir_counts_the_attack_from_both_appendages(self):
+        alakir = card("CATA_153", "MINION", "Colossal : +2, Ruée, Furie des vents\nCri de guerre : vous obtenez "
+                      "2 serviteurs au coût égal à l’ATQ de ce serviteur. Passe leur coût à (1) cristaux.", 2, 8)
+        fuel = card("alakir_fuel", "MINION", "", 4, 4)
+        fuel.cost = 4
+        self.solo_engine([alakir, fuel])
+        self.engine.summon_pools[("random_minion", 0)] = (fuel.id,)
+        self.player.hand = [alakir.id]
+        self.act("play", index=0)
+        self.assertEqual(self.engine._unit_attack(0, self.player.board[1]), 4)
+        self.assertEqual(len(self.player.hand), 2)
+        self.assertTrue(all(self.engine.cards[key].cost == 1 for key in self.player.hand))
+
     def test_augur_discards_only_the_marked_duplicate(self):
         augur = card("JAIL_303", "MINION", "Cri de guerre : vous regardez 3 cartes de la main de votre adversaire "
                      "et en choisissez secrètement une.\nRâle d’agonie : vous vous défaussez de la carte.", 1, 4)
@@ -319,6 +1191,14 @@ class CatalogDuelTest(unittest.TestCase):
         self.assertFalse(_can_generate_from_catalog(king, imbue_in_deck=True))
         self.assertFalse(_can_generate_from_catalog(malorne))
         self.assertTrue(_can_generate_from_catalog(malorne, imbue_in_deck=True))
+
+    def test_random_card_pools_exclude_non_collectible_hero_portraits(self):
+        portrait = card("HERO_01", "HERO", health=30)
+        portrait.cost = 0
+        playable_hero = card("hero_spell", "HERO", "Cri de guerre : inflige 2 points de dégâts.", health=5)
+        playable_hero.cost = 7
+        self.assertFalse(_can_generate_from_catalog(portrait))
+        self.assertTrue(_can_generate_from_catalog(playable_hero))
 
     def test_health_theft_reoffers_targets_after_each_death(self):
         thief = card("CATA_699", "MINION", "Provocation\nCri de guerre : choisissez un serviteur adverse "
@@ -741,7 +1621,7 @@ class CatalogDuelTest(unittest.TestCase):
             minion.cost = 4
         deck = Deck(0, "Test", "MAGE", [source.id])
         catalog = {entry.id: entry for entry in (source, playable, described, tagged)}
-        _, issues, pools = inspect_deck(deck, catalog)
+        cards, issues, pools = inspect_deck(deck, catalog)
         self.assertNotIn(source.id, issues)
         self.assertEqual(pools[4], (playable.id,))
 
@@ -3211,6 +4091,114 @@ class CatalogDuelTest(unittest.TestCase):
         self.act("location", index=0)
         self.assertEqual(self.player.locations, [])
 
+    def test_generic_battlecry_conditions_cover_starting_deck_and_previous_turn(self):
+        singleton = card(
+            "singleton_battlecry", "MINION",
+            "Cri de guerre : si votre deck de départ ne contenait pas de cartes en double, "
+            "vous gagnez 2 points d'armure.", 1, 1,
+        )
+        elemental = card(
+            "elemental_battlecry", "MINION",
+            "Cri de guerre : si vous avez joué un élémentaire au tour précédent, "
+            "vous gagnez 3 points d'armure.", 1, 1,
+        )
+        self.solo_engine([singleton, elemental])
+        unique_ids = tuple(f"unique_{index}" for index in range(30))
+        for index, key in enumerate(unique_ids):
+            self.engine.cards[key] = DuelCard(f"Carte unique {index}", 1, "", 1, 1)
+        self.player.starting_deck = unique_ids
+        self.engine._resolve_effect(0, self.engine.cards[singleton.id].battlecry)
+        self.assertEqual(self.player.armor, 2)
+
+        self.player.armor = 0
+        self.player.starting_deck = ("damage",) * 30
+        self.engine._resolve_effect(0, self.engine.cards[singleton.id].battlecry)
+        self.assertEqual(self.player.armor, 0)
+
+        self.player.previous_minion_types = {"ELEMENTAL"}
+        self.engine._resolve_effect(0, self.engine.cards[elemental.id].battlecry)
+        self.assertEqual(self.player.armor, 3)
+
+    def test_generic_battlecry_conditions_cover_deck_turn_and_board_state(self):
+        odd_cost = card(
+            "odd_cost_battlecry", "MINION",
+            "Cri de guerre : si votre deck ne contient que des cartes de coût impair, "
+            "vous gagnez 2 points d'armure.", 1, 1,
+        )
+        ten_mana = card(
+            "ten_mana_battlecry", "MINION",
+            "Cri de guerre : si vous avez 10 cristaux de mana, vous gagnez 3 points d'armure.", 1, 1,
+        )
+        prior_spell = card(
+            "prior_spell_battlecry", "MINION",
+            "Cri de guerre : si vous avez lancé un sort au tour précédent, vous gagnez 4 points d'armure.", 1, 1,
+        )
+        murloc_condition = card(
+            "murloc_battlecry", "MINION",
+            "Cri de guerre : si vous contrôlez un autre murloc, vous gagnez 5 points d'armure.", 1, 1,
+        )
+        murloc = card("condition_murloc", "MINION", "", 1, 1)
+        murloc.minion_types = ("MURLOC",)
+        even_card = card("even_spell", "SPELL", "")
+        even_card.cost = 2
+        self.solo_engine([odd_cost, ten_mana, prior_spell, murloc_condition, murloc])
+        self.engine.cards[even_card.id] = DuelCard(
+            even_card.name, even_card.cost, "", effect="catalog_spell", spell=Spell("armor", 0),
+        )
+
+        self.engine._resolve_effect(0, self.engine.cards[odd_cost.id].battlecry)
+        self.assertEqual(self.player.armor, 2)
+        self.player.deck[0] = even_card.id
+        self.engine._resolve_effect(0, self.engine.cards[odd_cost.id].battlecry)
+        self.assertEqual(self.player.armor, 2)
+
+        self.player.max_mana = 10
+        self.engine._resolve_effect(0, self.engine.cards[ten_mana.id].battlecry)
+        self.assertEqual(self.player.armor, 5)
+        self.player.spells_played_previous_turn = ["damage"]
+        self.engine._resolve_effect(0, self.engine.cards[prior_spell.id].battlecry)
+        self.assertEqual(self.player.armor, 9)
+        self.engine._summon(self.player, murloc.id)
+        source = self.engine._summon(self.player, murloc_condition.id)
+        self.engine._resolve_effect(0, self.engine.cards[murloc_condition.id].battlecry, source_unit=source)
+        self.assertEqual(self.player.armor, 14)
+
+    def test_spells_cast_while_a_minion_is_held_unlock_its_battlecry(self):
+        watcher = card(
+            "spell_watcher", "MINION",
+            "Cri de guerre : si vous avez lancé un sort avec cette carte en main, "
+            "vous gagnez 2 points d'armure.", 2, 2,
+        )
+        holy_watcher = card(
+            "holy_spell_watcher", "MINION",
+            "Cri de guerre : si vous avez lancé un sort du sacré avec cette carte en main, "
+            "vous gagnez 3 points d'armure.", 2, 2,
+        )
+        holy_spell = card("held_holy_spell", "SPELL", "Inflige 1 point de dégâts.")
+        holy_spell.spell_school = "HOLY"
+        self.solo_engine([watcher, holy_watcher, holy_spell])
+        self.player.hand = ["damage", watcher.id]
+        self.act("play", index=0, target=HERO_TARGET)
+        self.assertEqual(self.player.spells_cast_while_held[watcher.id], 1)
+        self.act("play", index=0)
+        self.assertEqual(self.player.armor, 2)
+
+        self.player.hand = [holy_spell.id, holy_watcher.id]
+        self.act("play", index=0, target=HERO_TARGET)
+        self.act("play", index=0)
+        self.assertEqual(self.player.armor, 5)
+
+    def test_conditional_battlecry_passes_its_selected_target_to_the_effect(self):
+        conditional = card(
+            "secret_conditional_target", "MINION",
+            "Cri de guerre : si vous contrôlez un secret, inflige 3 points de dégâts.", 2, 2,
+        )
+        self.solo_engine([conditional])
+        self.player.secrets = ["damage"]
+        self.player.hand = [conditional.id]
+        self.act("play", index=0, target=HERO_TARGET)
+        self.assertEqual(self.enemy.resolve, 27)
+
     def test_unknown_spell_has_no_substitute_effect(self):
         quest = card("quest", "SPELL", "Quête : découvrez huit cartes.")
         with self.assertRaises(ValueError):
@@ -3950,7 +4938,7 @@ class CatalogDuelTest(unittest.TestCase):
         self.assertEqual([unit.card_id for unit in self.player.board], ["recruit"])
         self.assertEqual(self.player.hand, [])
 
-    def test_halls_readiness_requires_the_whole_generated_pool(self):
+    def test_halls_filters_unhandled_cards_from_its_generated_pool(self):
         halls = card("BE_183", "SPELL", "Vol de vie. Inflige 8 points de dégâts répartis de façon aléatoire "
                      "entre les adversaires. Invoque un serviteur à 8 cristaux.")
         supported = card("supported", "MINION", "", 6, 6)
@@ -3962,10 +4950,11 @@ class CatalogDuelTest(unittest.TestCase):
         deck = Deck(0, "Test", "MAGE", [halls.id])
         catalog = {entry.id: entry for entry in (halls, supported, unsupported, colossal)}
 
-        _, issues, pools = inspect_deck(deck, catalog)
+        cards, issues, pools = inspect_deck(deck, catalog)
 
-        self.assertIn("1/2", issues[halls.id])
-        self.assertEqual(pools, {})
+        self.assertNotIn(halls.id, issues)
+        self.assertEqual(pools, {8: (supported.id,)})
+        self.assertNotIn(unsupported.id, cards)
         del catalog[unsupported.id]
         cards, issues, pools = inspect_deck(deck, catalog)
         self.assertNotIn(halls.id, issues)
@@ -4448,8 +5437,8 @@ class CatalogDuelTest(unittest.TestCase):
         catalog = {entry.id: entry for entry in (halls, atlas, missing)}
 
         _, issues, pools = inspect_deck(deck, catalog)
-        self.assertIn("1/2", issues[halls.id])
-        self.assertEqual(pools, {})
+        self.assertNotIn(halls.id, issues)
+        self.assertEqual(pools, {8: (atlas.id,), ("taunt", 5): (atlas.id,)})
         del catalog[missing.id]
         _, issues, pools = inspect_deck(deck, catalog)
         self.assertNotIn(halls.id, issues)

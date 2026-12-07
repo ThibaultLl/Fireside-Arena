@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 )
 
 from hearthforge.core.card_effects import CARDS, CLASS_POWERS, POWERS
+from hearthforge.core.catalog_duel import TARGET_TRIBES
 from hearthforge.core.engine import BOARD_CAPACITY, DRAW, HERO_TARGET, OWN_HERO_TARGET, TURN_ENERGY, attack_targets
 from hearthforge.ui.widgets.battle_view import DRAG_SOURCE, TRADE_SOURCE, TRADE_TARGET, BattleView, DropZone
 from hearthforge.ui.widgets.combat_effects import CombatEffects, Sprite
@@ -535,17 +536,20 @@ class BoardView(QWidget):
                 continue
             if not friendly and targets.startswith("friendly_"):
                 continue
-            if targets == "friendly_undead" and not self.cards[unit["card"]].minion_types & {"UNDEAD", "ALL"}:
+            if (tribe := TARGET_TRIBES.get(targets)) and not self.cards[unit["card"]].minion_types & {tribe, "ALL"}:
                 continue
             if targets == "friendly_deathrattle" and not unit.get("deathrattle"):
                 continue
             if respect_elusive and unit.get("elusive"):
                 continue
             zones.append(DropZone(f"own:{index}" if friendly else index, proxy.sceneBoundingRect()))
-        if targets in {"any_character", "any_hero"}:
+        if targets in {"any_character", "any_hero"} and not (
+            respect_elusive and self.state["players"][viewer].get("hero_elusive")
+        ):
             zones.append(DropZone(OWN_HERO_TARGET, OWN_HERO))
         if ((targets.endswith("_character") or targets == "any_hero")
-                and not self.state["players"][1 - viewer].get("hero_immune")):
+                and not self.state["players"][1 - viewer].get("hero_immune")
+                and not (respect_elusive and self.state["players"][1 - viewer].get("hero_elusive"))):
             zones.append(DropZone(HERO_TARGET, ENEMY_HERO))
         return zones
 

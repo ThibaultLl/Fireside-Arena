@@ -6,9 +6,9 @@ import re
 
 from hearthforge.core.card_effects import DuelCard
 from hearthforge.core.catalog_duel import (
-    CLASS_SPELL_POOL, HERALD_BY_CLASS, KEYWORDS, UNGORO_QUEST_REWARDS, UNGORO_REWARD_CARDS,
+    CLASS_SPELL_POOL, HERALD_BY_CLASS, KEYWORDS, RANDOM_MINION_POOL, UNGORO_QUEST_REWARDS, UNGORO_REWARD_CARDS,
     ZOMBEAST_KEYWORD_POOL, ZOMBEAST_TEXT_POOL,
-    SummonPool, catalog_card,
+    SummonPool, TARGET_TRIBES, catalog_card,
 )
 from hearthforge.core.models import Card, Deck, HERO_POWERS, MAX_DECK, is_standard_set, max_copies, plain_text
 
@@ -34,9 +34,12 @@ def _can_generate_from_catalog(
     card: Card, *, classic_cthun_in_deck: bool = False, imbue_in_deck: bool = False,
 ) -> bool:
     return (card.type in {"MINION", "SPELL", "WEAPON", "LOCATION", "HERO"} and card.card_set != "CORE_HIDDEN"
+            and not (card.type == "HERO" and card.cost == 0 and card.attack is None
+                     and card.health == 30 and not plain_text(card.text).strip())
             and not {"COLOSSAL", "FABLED", "QUEST", "QUESTLINE"}.intersection(card.mechanics)
             and card.id not in _OLD_GODS
             and card.id not in {"JAIL_831", "TOY_378"}
+            and sum((card.rune_cost or {}).values()) < 3
             and (classic_cthun_in_deck or card.id not in _CLASSIC_CTHUN_CARDS)
             and (imbue_in_deck or not _imbue_related(card))
             and not re.match(r"^\s*(?:(?:quête|suite de quêtes)\s*:|icône(?:\s|$))",
@@ -59,15 +62,53 @@ def _zombeast_component(card: Card, *, simple: bool) -> bool:
 
 
 def _needs_minion_types(card: DuelCard) -> bool:
+    if any(effect.kind in {"draw_matching_cards", "buff_filtered_ally", "discount_filtered_hand"}
+           and "tribe:" in effect.token
+           or effect.kind == "conditional_effect" and "_tribe:" in effect.token
+           for effect in _card_effects(card)):
+        return True
     return bool(card.murloc_attack_aura or card.finja_summons or card.kindred_effect
                 or (card.kindred_discount and not card.is_spell)
                 or (card.spell and card.spell.kind in {"damage_and_discount_next_beast", "earth_roar", "fumigation",
                                                        "resurrect_demons", "odd_beast_map", "food_chain"})
                 or (card.board_growth and card.board_growth[0] in {"summon_murloc", "play_elemental"})
-                or (card.battlecry and (card.battlecry.targets == "friendly_undead"
+                or (card.battlecry and (card.battlecry.targets in TARGET_TRIBES
                                         or card.battlecry.kind in _TYPE_DEPENDENT_BATTLECRIES | {"discover_beast_dark_gift"}))
                 or (card.deathrattle and card.deathrattle.kind in {"damage_all_units_if_dragon",
                                                                "draw_discounted_dragons"}))
+
+
+def _needs_spell_school(card: DuelCard) -> bool:
+    return bool((card.is_spell and card.kindred_discount)
+                or (card.spell and card.spell.kind == "oathbinder_aura")
+                or (card.battlecry and card.battlecry.kind == "copy_holy_spells")
+                or (card.deathrattle and card.deathrattle.kind == "draw_holy_and_shadow"))
+
+
+def _pool_metadata_complete(source: Card, card: DuelCard) -> bool:
+    if source.type == "MINION" and source.minion_types is None and _needs_minion_types(card):
+        return False
+    if source.type == "SPELL" and source.spell_school is None and _needs_spell_school(card):
+        return False
+    if source.card_class == "DEATHKNIGHT" and source.rune_cost is None and (
+        card.transforms_on_rune_play
+        or (card.battlecry and card.battlecry.kind in {"ghuun_health", "scion_discover_rune"})
+    ):
+        return False
+    return True
+
+
+def _card_effects(card: DuelCard):
+    effects = [effect for effect in (
+        card.spell, card.battlecry, card.deathrattle, card.summon_effect, card.bonus, card.end_turn_spell,
+        *card.options, *(power for _, power in card.old_god_abilities),
+        *(effect for _, effect in card.board_triggers),
+    ) if effect]
+    index = 0
+    while index < len(effects):
+        effects.extend(effects[index].steps)
+        index += 1
+    return effects
 
 
 def _summon_dependencies(card: DuelCard, hero_class: str) -> set[SummonPool]:
@@ -75,9 +116,15 @@ def _summon_dependencies(card: DuelCard, hero_class: str) -> set[SummonPool]:
         return {ZOMBEAST_TEXT_POOL, ZOMBEAST_KEYWORD_POOL}
     if card.spell and card.spell.kind == "food_chain":
         return {("shokk_beast", attack) for attack in (8, 6, 4)}
-    effects = (card.spell, card.battlecry, card.deathrattle, card.summon_effect, *card.options,
-               *(power for _, power in card.old_god_abilities))
+    effects = _card_effects(card)
     pools = {effect.summon_pool for effect in effects if effect and effect.summon_pool is not None}
+    if any(effect and effect.kind == "elise_craft" for effect in effects):
+        pools.add(("random_spell", 0))
+    for effect in effects:
+        if effect and effect.kind == "generate_deathrattle_minion":
+            pools.add(RANDOM_MINION_POOL)
+    if any(key in {"CATA_154t", "CATA_154t1"} for key, _ in card.colossal_parts):
+        pools.add(CLASS_SPELL_POOL)
     pools.update(("taunt_exact", effect.extra) for effect in effects if effect and effect.kind == "summon_chef_taunt")
     herald_kinds = (*HERALD_BY_CLASS.values(), "herald_colossal", "herald_sinestra_damage")
     heralds = {HERALD_BY_CLASS.get(hero_class, effect.kind.removesuffix("_damage"))
@@ -92,10 +139,24 @@ def _summon_dependencies(card: DuelCard, hero_class: str) -> set[SummonPool]:
 
 
 def inspect_deck(
-    deck: Deck, catalog: dict[str, Card],
+    deck: Deck, catalog: dict[str, Card], *, missing_effects: set[str] | None = None,
+    compiled: dict[str, DuelCard | None] | None = None,
+    pool_blockers: dict[SummonPool, set[str]] | None = None,
 ) -> tuple[dict[str, DuelCard], dict[str, str], dict[SummonPool, tuple[str, ...]]]:
     cards = {}
     issues = {}
+    compiled = {} if compiled is None else compiled
+
+    def compile_candidate(key: str) -> DuelCard | None:
+        if key not in compiled:
+            try:
+                compiled[key] = catalog_card(catalog[key])
+            except ValueError:
+                compiled[key] = None
+        parsed = compiled[key]
+        if parsed is None and missing_effects is not None:
+            missing_effects.add(key)
+        return parsed
     if len(deck.card_ids) != MAX_DECK or deck.hero_class not in HERO_POWERS:
         issues["deck"] = "Choisis un deck de classe contenant exactement 30 cartes."
     elif sum(key in _OLD_GODS for key in deck.card_ids) > 1:
@@ -110,10 +171,11 @@ def inspect_deck(
         elif copies[card.name.casefold()] > max_copies(card.rarity):
             issues[key] = "Limite d’exemplaires dépassée."
         else:
-            try:
-                cards[key] = catalog_card(card)
-            except ValueError:
+            parsed = compile_candidate(key)
+            if parsed is None:
                 issues[key] = "Effet à intégrer."
+            else:
+                cards[key] = parsed
     missing_spell_schools = any(
         catalog[key].type == "SPELL" and catalog[key].spell_school is None
         for key in deck.card_ids if key in catalog
@@ -137,7 +199,7 @@ def inspect_deck(
                         for key in deck.card_ids if key in catalog)
     if missing_runes:
         for key, card in cards.items():
-            if card.transforms_on_rune_play or (card.battlecry and card.battlecry.kind == "ghuun_health"):
+            if card.transforms_on_rune_play or (card.battlecry and card.battlecry.kind in {"ghuun_health", "scion_discover_rune"}):
                 issues[key] = "Synchronise la collection pour identifier les coûts en runes."
     summon_sources = {key: dependencies for key, card in cards.items()
                       if (dependencies := _summon_dependencies(card, deck.hero_class))}
@@ -169,8 +231,12 @@ def inspect_deck(
             schools = {"shadow_spell": "SHADOW", "holy_spell": "HOLY", "nature_spell": "NATURE", "fel_spell": "FEL",
                        "past_arcane_spell": "ARCANE"}
             discovery_class = kind.removeprefix("discover_spell_").upper() if kind.startswith("discover_spell_") else ""
+            prefix, _, filter_value = kind.partition(":")
+            random_class = filter_value if prefix == "random_class_spell" else ""
+            random_school = filter_value if prefix == "random_school" else ""
+            random_tribe = filter_value if prefix == "random_tribe" else ""
             spell_pool = (kind in {"spell", "class_spell", "random_spell_cost", "random_spell", "past_mage_spell"}
-                          or kind in schools or bool(discovery_class))
+                          or kind in schools or bool(discovery_class or random_class or random_school))
             card_type = "SPELL" if spell_pool else "WEAPON" if kind == "random_weapon" else "MINION"
             taunt = kind in {"taunt", "discover_taunt", "taunt_exact"}
             past = kind in {"past_minion", "past_legendary", "past_arcane_spell", "past_mage_spell"}
@@ -183,6 +249,8 @@ def inspect_deck(
                 label = f"Découverte d’un serviteur à {cost}+ mana"
             elif kind == "discover_any_card":
                 label = "Découverte d’une carte selon le mana restant"
+            elif kind == "discover_rune_card":
+                label = "Découverte d’une carte avec des runes"
             elif kind == "discover_taunt":
                 label = "Découverte d’un serviteur avec Provocation"
             elif kind == "discover_deathrattle":
@@ -205,12 +273,16 @@ def inspect_deck(
                 label = "Découverte d’un serviteur de mage"
             elif kind == "warrior_dark_gift":
                 label = "Découverte d’un serviteur de guerrier avec un Sombre don"
+            elif kind == "random_demon":
+                label = "Génération d’un Démon aléatoire"
             elif kind == "spell_damage_minion":
                 label = "Découverte d’un serviteur avec Dégâts des sorts"
             elif kind == "class_spell":
                 label = "Génération de sorts de classe"
             elif discovery_class:
                 label = f"Sorts de classe · {discovery_class}"
+            elif filter_value:
+                label = f"Génération aléatoire · {filter_value}"
             elif kind == "dragon":
                 label = "Génération de Dragons"
             elif kind == "discover_dragon":
@@ -267,7 +339,7 @@ def inspect_deck(
                     not past and standard and not card_in_standard and kind != "zombeast_keywords"
                 ):
                     continue
-                if kind not in {"rewind", "outcast", "discover_any_card"} and card.type != card_type:
+                if kind not in {"rewind", "outcast", "discover_any_card", "discover_rune_card"} and card.type != card_type:
                     continue
                 if kind in {"rewind", "outcast"} and card.type in {"LOCATION", "HERO"}:
                     continue
@@ -278,7 +350,13 @@ def inspect_deck(
                     continue
                 if kind in {"discover_deathrattle", "deathrattle_cost"} and "DEATHRATTLE" not in card.mechanics:
                     continue
-                if kind in {"dragon", "legendary_dragon", "discover_dragon"}:
+                if random_class:
+                    matches = card.allows_class(random_class) and card.card_class != "NEUTRAL"
+                elif random_school:
+                    matches = card.spell_school == random_school
+                elif random_tribe:
+                    matches = bool(set(card.minion_types or ()) & {random_tribe, "ALL"})
+                elif kind in {"dragon", "legendary_dragon", "discover_dragon"}:
                     matches = bool(set(card.minion_types or ()) & {"DRAGON", "ALL"}) and (
                         kind != "legendary_dragon" or card.rarity == "LEGENDARY"
                     )
@@ -308,10 +386,14 @@ def inspect_deck(
                     matches = card.spell_school == schools[kind]
                 elif kind == "class_spell":
                     matches = card.card_class != "NEUTRAL"
+                elif kind == "discover_rune_card":
+                    matches = card.allows_class("DEATHKNIGHT") and bool(sum((card.rune_cost or {}).values()))
                 elif kind in {"past_mage_spell", "mage_minion"}:
                     matches = card.card_class != "NEUTRAL" and card.allows_class("MAGE")
                 elif kind == "warrior_dark_gift":
                     matches = card.card_class != "NEUTRAL" and card.allows_class("WARRIOR")
+                elif kind == "random_demon":
+                    matches = bool(set(card.minion_types or ()) & {"DEMON", "ALL"})
                 elif kind == "random_spell":
                     matches = True
                 elif kind == "spell_damage_minion":
@@ -337,27 +419,24 @@ def inspect_deck(
                 if matches and (not taunt or "TAUNT" in card.mechanics):
                     candidates.setdefault((card.name.casefold(), card.card_class), card)
             pool = {}
-            awaiting_types = 0
+            supported = 0
             for card in candidates.values():
-                try:
-                    parsed = catalog_card(card)
-                except ValueError:
+                parsed = compile_candidate(card.id)
+                if parsed is None or not _pool_metadata_complete(card, parsed):
+                    if pool_blockers is not None:
+                        pool_blockers.setdefault(group, set()).add(card.id)
                     continue
-                if missing_minion_types and _needs_minion_types(parsed):
-                    awaiting_types += 1
-                else:
-                    pool[card.id] = parsed
-            missing = len(candidates) - len(pool)
+                if kind == "random_demon" and parsed.deathrattle:
+                    dependencies.add(RANDOM_MINION_POOL)
+                pool[card.id] = parsed
+                supported += 1
             if kind == "spell":
-                return pool, f"Sorts à {cost} mana : {missing}/{len(candidates)} indisponibles." if missing else ""
+                return pool, f"Sorts à {cost} mana : aucun effet géré dans le catalogue." if candidates and not supported else ""
             if not candidates:
                 return pool, f"{label} : groupe absent du catalogue."
-            subject = ("cartes" if kind in {"rewind", "outcast", "discover_any_card"}
-                       else {"SPELL": "sorts", "WEAPON": "armes", "MINION": "serviteurs"}[card_type])
-            issue = f"{label} : {missing}/{len(candidates)} {subject} indisponibles." if missing else ""
-            if awaiting_types:
-                issue += f" Synchronisation du catalogue nécessaire pour {awaiting_types} serviteur(s)."
-            return pool, issue
+            if not supported:
+                return pool, f"{label} : aucun candidat dont les effets et métadonnées sont gérés."
+            return pool, ""
 
         for key, dependencies in summon_sources.items():
             resolved = {}

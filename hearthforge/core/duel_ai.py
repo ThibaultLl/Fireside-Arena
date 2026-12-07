@@ -1,7 +1,8 @@
 """Adversaire local. Il décide à partir du même état visible qu’un invité."""
 
 from hearthforge.core.card_effects import CARDS, CLASS_POWERS, POWERS
-from hearthforge.core.engine import BOARD_CAPACITY, HERO_TARGET, MAX_RESOLVE, attack_targets
+from hearthforge.core.catalog_duel import TARGET_TRIBES
+from hearthforge.core.engine import BOARD_CAPACITY, HERO_TARGET, OWN_HERO_TARGET, MAX_RESOLVE, attack_targets
 
 
 def choose_action(state: dict, cards=CARDS) -> dict:
@@ -15,7 +16,8 @@ def choose_action(state: dict, cards=CARDS) -> dict:
         return {"kind": "choose", "index": index, "revision": revision}
     if state.get("choices"):
         select = max if state.get("hand_choice_action") else min
-        index = select(range(len(state["choices"])), key=lambda index: cards[state["choices"][index]].cost)
+        count = len(state["choices"]) - int(bool(state.get("refreshable_spells")))
+        index = select(range(count), key=lambda index: cards[state["choices"][index]].cost)
         return {"kind": "choose", "index": index, "revision": revision}
     hidden = {index for index, unit in enumerate(enemy["board"])
               if unit.get("stealth") or unit.get("immune") or unit.get("dormant")}
@@ -64,7 +66,17 @@ def choose_action(state: dict, cards=CARDS) -> dict:
     hero_attack = own.get("hero_attack", 0)
     board_space = state.get("board_limit", BOARD_CAPACITY) - len(own["board"]) - len(own.get("locations", ()))
     for index, location in enumerate(own.get("locations", ())):
-        if (location["ready"] and cards[location["card"]].spell.kind == "summon_hand_size_demon_and_fight"
+        location_card = cards[location["card"]]
+        if location["ready"] and location_card.spell.kind == "elise_location":
+            effects = set(location_card.spell.token.split(","))
+            target = None
+            if "copy" in effects:
+                target = next((f"own:{slot}" for slot, ally in enumerate(own["board"])
+                               if not ally.get("dormant")), None)
+                if target is None:
+                    continue
+            consider(8 + location["durability"], "location", index, target)
+        elif (location["ready"] and location_card.spell.kind == "summon_hand_size_demon_and_fight"
                 and (board_space or location["durability"] == 1) and own["hand_count"]):
             consider(5 + own["hand_count"], "location", index)
     if hero_attack and not own.get("hero_attacked") and not own.get("hero_frozen"):
@@ -139,11 +151,12 @@ def choose_action(state: dict, cards=CARDS) -> dict:
                           and (battlecry.kind != "steal_by_source_health" or enemy["board"][slot]["health"] <= card.health)]
                 allies = [slot for slot, ally in enumerate(own["board"]) if not ally.get("dormant")
                           and not battlecry.targets.startswith("enemy_")
-                          and (battlecry.targets != "friendly_undead"
-                               or cards[ally["card"]].minion_types & {"UNDEAD", "ALL"})
+                          and (battlecry.targets not in TARGET_TRIBES
+                               or cards[ally["card"]].minion_types & {TARGET_TRIBES[battlecry.targets], "ALL"})
                           and (battlecry.targets != "friendly_deathrattle" or ally.get("deathrattle"))]
-                beneficial = battlecry.kind in {"heal", "heal_by_source_health", "temporary_attack", "buff_health", "grant_or_copy_reborn",
-                                                "buff_attack", "trigger_friendly_deathrattle"}
+                beneficial = (battlecry.kind in {"heal", "heal_by_source_health", "buff_health", "grant_or_copy_reborn",
+                                                 "buff_attack", "trigger_friendly_deathrattle", "buff_unit", "copy_target_minion"}
+                              or (battlecry.kind == "temporary_attack" and battlecry.amount > 0))
                 if battlecry.targets == "any_hero":
                     consider(score + max(0, enemy["resolve"] - battlecry.amount), "play", index, HERO_TARGET)
                     if own["resolve"] < battlecry.amount:
@@ -173,6 +186,8 @@ def choose_action(state: dict, cards=CARDS) -> dict:
                 consider(score, "play", index)
         elif card.effect == "hero":
             consider(20, "play", index)
+        elif card.effect == "location" and board_space:
+            consider(6 + int(card.spell is not None), "play", index)
         elif card.effect == "weapon" and card.battlecry and card.battlecry.kind == "sulfuras_power":
             consider(13, "play", index)
         elif (card.effect == "location" and card.spell.kind == "summon_hand_size_demon_and_fight"
@@ -331,6 +346,20 @@ def choose_action(state: dict, cards=CARDS) -> dict:
         elif power.kind == "face":
             defense = enemy["resolve"] + enemy.get("armor", 0) + enemy["ward"]
             consider(200 if defense <= 2 else 4, "power", 0)
+        elif power.targets == "any_character" and power.kind == "damage":
+            defense = enemy["resolve"] + enemy.get("armor", 0) + enemy["ward"]
+            consider(200 if defense <= 1 else 4, "power", 0, HERO_TARGET)
+            for index, defender in enumerate(enemy["board"]):
+                if index not in hidden and not defender.get("elusive"):
+                    score = 20 if defender["health"] <= 1 and not defender.get("shield") else 5
+                    consider(score, "power", 0, index)
+        elif power.targets == "any_character" and power.kind == "heal":
+            if own["resolve"] < state.get("max_health", MAX_RESOLVE):
+                consider(7, "power", 0, OWN_HERO_TARGET)
+            for index, ally in enumerate(own["board"]):
+                if (ally["health"] < ally.get("max_health", cards[ally["card"]].health)
+                        and not ally.get("elusive") and not ally.get("dormant")):
+                    consider(8 + min(ally["attack"], 5), "power", 0, f"own:{index}")
         elif power.targets_unit:
             for index, defender in enumerate(enemy["board"]):
                 if index in hidden or defender.get("elusive"):

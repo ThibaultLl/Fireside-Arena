@@ -47,6 +47,7 @@ class DuelCard:
     cost_per_enemy_minion: int = 0
     cost_per_combo_played: int = 0
     cost_per_enemy_hero_hit: int = 0
+    cost_discounts: tuple[tuple[str, int], ...] = ()
     cost_after_discover: int | None = None
     cost_per_deathrattle_summoned: int = 0
     kindred_discount: int = 0
@@ -60,9 +61,12 @@ class DuelCard:
     attacks_at_enemy_turn_start: bool = False
     end_turn_destroy_right_growth: int = 0
     end_turn_spell: "Spell | None" = None
+    board_triggers: tuple[tuple[str, "Spell"], ...] = ()
     triggers_each_end_turn: bool = False
     devours_at_end_turn: bool = False
     colossal_parts: tuple[tuple[str, bool], ...] = ()
+    doubles_other_class_spells: bool = False
+    grants_hero_elusive: bool = False
     end_turn_deathrattles: bool = False
     art_id: str = ""
     temporary: bool = False
@@ -84,6 +88,9 @@ class DuelCard:
     splits_attack_after_surviving: bool = False
     own_turn_hero_attack: int = 0
     adjacent_attack_bonus: int = 0
+    other_minions_attack_aura: int = 0
+    drawn_card_cost_reduction: int = 0
+    opponent_draw_copy_cost: int | None = None
     playable_on_enemy_board: bool = False
     grants_hero_windfury: bool = False
     free_hero_power_hand_size: int | None = None
@@ -119,6 +126,7 @@ class DuelCard:
     hero_attack_on_summon: int = 0
     summon_effect: "Spell | None" = None
     sleeps_played_minions: bool = False
+    attacks_again_on_kill: bool = False
     spell_school: str | None = None
     minion_types: frozenset[str] = frozenset()
     added_to_deck: bool = False

@@ -12,7 +12,7 @@ from hearthforge.core.catalog_duel import (
     BEAST_DISCOVERY_POOL, CLASS_SPELL_POOL, CTHUN_ABILITIES, DRAGON_POOL, HERALD_BY_CLASS, HOLY_SPELL_POOL,
     LEGENDARY_BEAST_POOL,
     LEGENDARY_MINION_POOL, NATURE_SPELL_POOL, RANDOM_MINION_POOL, RANDOM_WEAPON_POOL, REWIND_POOL,
-    SHADOW_SPELL_POOL, WATFIN_DISCOVERY_POOL, ZOMBEAST_KEYWORD_POOL, ZOMBEAST_TEXT_POOL, Spell, SummonPool,
+    SHADOW_SPELL_POOL, TARGET_TRIBES, WATFIN_DISCOVERY_POOL, ZOMBEAST_KEYWORD_POOL, ZOMBEAST_TEXT_POOL, Spell, SummonPool,
 )
 from hearthforge.core.models import CLASS_NAMES, HERO_POWERS, MAX_BOARD, MAX_HAND, MAX_MANA
 
@@ -22,6 +22,18 @@ HAND_LIMIT = 7
 BOARD_CAPACITY = 6
 HERO_TARGET = "hero"
 OWN_HERO_TARGET = "own_hero"
+AYA_COINS = ("JAIL_504t", "JAIL_504t2", "JAIL_504t3")
+KABAL_POTION_EFFECTS = (
+    ("Inflige 3 dégâts.", Spell("damage", 3, "any_character")),
+    ("Inflige 2 dégâts à tous les serviteurs.", Spell("all_units", 2)),
+    ("Invoque un serviteur allié mort pendant cette partie.", Spell("potion_resurrect", 1)),
+    ("Invoque un Démon 2/2.", Spell("potion_summon_demon", 1)),
+    ("Donne +2 PV à vos serviteurs.", Spell("potion_buff_health", 2)),
+    ("Gèle un serviteur adverse aléatoire.", Spell("potion_freeze", 1)),
+    ("Vous gagnez 4 points d’armure.", Spell("armor", 4)),
+    ("Vous piochez une carte.", Spell("draw", 1)),
+    ("Ajoute un Démon aléatoire à votre main.", Spell("potion_generate_demon", 1)),
+)
 COIN = "duel_coin"
 BANANA = "duel_banana"
 FINAL_RECKONING = "BE_153t"
@@ -33,6 +45,7 @@ EQUILIBRIUM_REWARDS = {"HOLY": "TLC_817t3", "SHADOW": "TLC_817t4"}
 SOLETOS = "TLC_817t5"
 DRAW = -1
 BONUS_KEYWORDS = ("TAUNT", "WINDFURY", "DIVINE_SHIELD", "POISONOUS", "ELUSIVE", "RUSH", "LIFESTEAL", "REBORN")
+RUNE_BONUSES = (("blood_runes", "LIFESTEAL"), ("frost_runes", "REBORN"), ("unholy_runes", "RUSH"))
 BONUS_KEYWORD_LABELS = dict(zip(BONUS_KEYWORDS, (
     "Provocation", "Furie des vents", "Bouclier divin", "Toxicité", "Insaisissable", "Ruée", "Vol de vie", "Réincarnation",
 )))
@@ -66,6 +79,7 @@ SPELL_DAMAGE_EFFECTS = frozenset({
     "damage_and_discount_next_beast", "damage_and_discover_spell", "damage_shuffle_class_spell",
     "damage_discover_class_spell", "damage_unit_and_neighbors",
     "shadowflame_suffusion",
+    "dream_awakening",
     "honorable_kill_discount_spells", "overkill_arcane_remnant", "lightshow",
     "herald_sinestra_damage",
     "random_enemy_damage", "random_enemy_minion_damage", "random_daggers", "random_distinct_enemies",
@@ -150,6 +164,8 @@ class Unit:
     abilities_this_turn: int = 0
     temporary_attack: int = 0
     immune_for_turn: bool = False
+    immune_on_turn: int = -1
+    nightmare_destroy_for: set[int] = field(default_factory=set)
     immune_when_attacking_turn: int | None = None
     sinful_brands: tuple[tuple[int, int], ...] = ()
     adapt_stealth: bool = False
@@ -161,6 +177,7 @@ class Location:
     card_id: str
     durability: int
     available_turn: int
+    deathrattle: Spell | None = None
 
 
 @dataclass(frozen=True)
@@ -170,6 +187,21 @@ class RewindEcho:
     target: object
     source: Unit | None
     count: int
+
+
+@dataclass(frozen=True)
+class ScheduledEffect:
+    source_card: str
+    effect: Spell
+    starts_remaining: int = 1
+
+
+@dataclass(frozen=True)
+class SpellComposition:
+    remaining_effects: tuple[str, ...]
+    spell_templates: tuple[str, ...]
+    picks_remaining: int
+    selected_effects: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -188,7 +220,11 @@ class DiscoverChoice:
     summon_only: bool = False
     put_on_top: bool = False
     qonzu_discovery: bool = False
+    archaedas_discovery: bool = False
     qonzu_spell: str = ""
+    refreshable_spells: bool = False
+    aya_coin_count: int = 0
+    scion_discovery: bool = False
     augur_enemy_slots: tuple[int, ...] = ()
     summon_count: int = 1
     imbue_taka: bool = False
@@ -211,6 +247,11 @@ class DiscoverChoice:
     followup_on_play: bool = False
     copy_selected_card: bool = False
     shokk_next_attack: int = 0
+    composition: SpellComposition | None = None
+    assembly: bool = False
+    elise_stage: str = ""
+    elise_cost: int = 0
+    elise_effects: tuple[str, ...] = ()
 
 
 @dataclass
@@ -218,6 +259,7 @@ class DuelPlayer:
     name: str
     deck: list[str]
     crest: str
+    starting_deck: tuple[str, ...] = ()
     hero_card: str = ""
     hand: list[str] = field(default_factory=list)
     opening_hand: tuple[str, ...] = ()
@@ -254,6 +296,7 @@ class DuelPlayer:
     weapon_card: str | None = None
     durability: int = 0
     bonus_attack: int = 0
+    elise_spell_damage_next: int = 0
     hero_attacks: int = 0
     hero_lifesteal: bool = False
     locations: list[Location] = field(default_factory=list)
@@ -296,6 +339,8 @@ class DuelPlayer:
     previous_spell_schools: set[str] = field(default_factory=set)
     spells_played_this_turn: list[str] = field(default_factory=list)
     spells_played_previous_turn: list[str] = field(default_factory=list)
+    spells_cast_while_held: dict[str, int] = field(default_factory=dict)
+    school_spells_cast_while_held: dict[tuple[str, str], int] = field(default_factory=dict)
     spell_schools_cast: set[str] = field(default_factory=set)
     cast_spell_keys: dict[str, str] = field(default_factory=dict)
     lightshow_casts: int = 0
@@ -308,6 +353,8 @@ class DuelPlayer:
     fallen_demons: list[str] = field(default_factory=list)
     deathrattles_summoned: int = 0
     jade_golems_summoned: int = 0
+    upgraded_coin: str = ""
+    fallen_minion_keys: list[str] = field(default_factory=list)
     reborn_history: list[str] = field(default_factory=list)
     heralds: int = 0
     deathwing_discount: int = 0
@@ -322,6 +369,7 @@ class DuelPlayer:
     pending_discoveries: list[tuple[tuple[str, ...], bool]] = field(default_factory=list)
     mana_spent_on_minions: int = 0
     next_card_discount: int = 0
+    next_card_type_discounts: dict[str, tuple[str, int]] = field(default_factory=dict)
     next_beast_discount: int = 0
     next_murloc_discount: int = 0
     next_murloc_shield: bool = False
@@ -341,7 +389,7 @@ class DuelPlayer:
     start_draw_discover_discount: int = 0
     oathbinder_auras: list[int] = field(default_factory=list)
     spell_auras: list[tuple[str, int]] = field(default_factory=list)
-    next_turn_effects: list[tuple[str, Spell]] = field(default_factory=list)
+    next_turn_effects: list[ScheduledEffect] = field(default_factory=list)
     scheduled_hero_attack: list[tuple[int, int]] = field(default_factory=list)
 
 
@@ -460,11 +508,17 @@ class DuelEngine:
         self.hand_limit = MAX_HAND if hearthstone else HAND_LIMIT
         self.board_limit = MAX_BOARD if hearthstone else BOARD_CAPACITY
         self.players = [DuelPlayer(name, list(deck), crest) for (name, deck), crest in zip(players, crests)]
-        self.pending_damage_destruction: list[tuple[int, Unit | None]] = []
+        for player in self.players:
+            player.starting_deck = tuple(player.deck)
+        self.pending_damage_effects: list[tuple[int, Unit | None, Spell | None]] = []
         self.mana_cap = MAX_MANA + sum(
             self.cards[key].starting_mana_cap_bonus for player in self.players for key in player.deck
         ) if hearthstone else MAX_MANA
         self.active = rng.randrange(2)
+        if hearthstone:
+            has_aya = ["JAIL_504" in player.deck for player in self.players]
+            if has_aya[0] != has_aya[1]:
+                self.active = 1 if has_aya[0] else 0
         self.turn = 0
         self.summon_order = 0
         self.revision = 0
@@ -635,6 +689,7 @@ class DuelEngine:
                 self._start_turn()
         self._return_overdrawn_cards()
         for player in self.players:
+            self._replace_aya_coins(player)
             if player.crystal_core_stats:
                 self._refresh_crystal_core_zones(player)
             if player.lost_city_reward_pending and len(player.hand) < self.hand_limit and player.resolve > 0:
@@ -698,6 +753,42 @@ class DuelEngine:
         if not choice or choice.actor != actor:
             raise ValueError("Aucune Découverte en cours.")
         player = self.players[actor]
+        if choice.elise_stage:
+            self._choose_elise_craft(actor, choice, index)
+            return
+        if composition := choice.composition:
+            option = self._index(index, len(choice.offered_cards), "Cette option n’est pas proposée.")
+            chosen = choice.offered_cards[option]
+            if composition.picks_remaining:
+                self._offer_spell_composition(actor, replace(
+                    composition,
+                    remaining_effects=tuple(key for key in composition.remaining_effects if key != chosen),
+                    picks_remaining=composition.picks_remaining - 1,
+                    selected_effects=(*composition.selected_effects, chosen),
+                ))
+            else:
+                self.choice = None
+                if len(player.hand) < self.hand_limit:
+                    template = self.cards[chosen]
+                    components = tuple(self.cards[key] for key in composition.selected_effects)
+                    effect = replace(template.spell, steps=tuple(component.spell for component in components))
+                    description = "\n".join((template.description, *(component.description for component in components)))
+                    player.hand.append(self._variant(chosen, spell=effect, description=description))
+            return
+        if choice.aya_coin_count:
+            option = self._index(index, len(choice.offered_cards), "Cette contrefaçon n’est pas proposée.")
+            player.upgraded_coin = choice.offered_cards[option]
+            self._replace_aya_coins(player)
+            player.hand.extend([player.upgraded_coin] * min(choice.aya_coin_count, self.hand_limit - len(player.hand)))
+            self.choice = None
+            return
+        if choice.refreshable_spells and index == len(choice.offered_cards) - 1:
+            self.choice = None
+            if self.rng.randrange(5) == 0:
+                self._damage_hero(player, 5)
+            if player.resolve > 0:
+                self._spell(actor, "skeleton_key", 0, "", None)
+            return
         if choice.augur_enemy_slots:
             option = self._index(index, len(choice.augur_enemy_slots), "Cette carte n’est pas proposée.")
             enemy = self.players[1 - actor]
@@ -815,6 +906,11 @@ class DuelEngine:
             option = self._index(index, len(choice.offered_cards), "Cette option n’est pas proposée.")
             chosen = choice.offered_cards[option]
             self.choice = None
+            if choice.assembly:
+                if len(player.hand) < self.hand_limit:
+                    player.hand.append(chosen)
+                self.history.append(f"{player.name} assemble {self.cards[chosen].name}.")
+                return
             if choice.cataclysms:
                 name, _, effect = CATACLYSMS[chosen]
                 self.history.append(f"{player.name} déclenche {name}.")
@@ -827,7 +923,16 @@ class DuelEngine:
                 watfin = choice.source_unit
                 if watfin is not None and watfin.health > 0 and not watfin.silenced:
                     self._buff(watfin, 1, 1)
-            if choice.qonzu_discovery:
+            if choice.archaedas_discovery and len(player.hand) < self.hand_limit:
+                spell = self.cards[chosen]
+                key = f"duel_archaedas_weapon:{chosen}"
+                self.cards.setdefault(key, DuelCard(
+                    spell.name, spell.cost, f"Après chaque attaque, lance {spell.name}.",
+                    3, 3, effect="weapon", art_id=spell.art_id or chosen,
+                    after_hero_attack=Spell("cast_card", 0, token=chosen),
+                ))
+                player.hand.append(key)
+            elif choice.qonzu_discovery:
                 destinations = ("duel_qonzu_keep", "duel_qonzu_send")
                 for key, label in zip(destinations, ("Garder le sort", "Placer le sort sur le deck adverse")):
                     self.cards.setdefault(key, DuelCard(label, 0, "", effect="catalog_spell"))
@@ -860,7 +965,14 @@ class DuelEngine:
                 for _ in range(min(choice.summon_count, self.board_limit - len(player.board) - len(player.locations))):
                     self._summon(player, summoned)
             self.history.append(f"{player.name} découvre {self.cards[chosen].name}.")
-            self._record_discovery(actor, choice.offered_cards, option)
+            if choice.scion_discovery and choice.source_unit is not None:
+                unit = choice.source_unit
+                if unit.health > 0 and not unit.silenced and not unit.dormant_remaining:
+                    for rune, bonus in RUNE_BONUSES:
+                        if getattr(self.cards[chosen], rune):
+                            self._grant_bonus(unit, bonus)
+            discovery_options = choice.offered_cards[:-1] if choice.refreshable_spells else choice.offered_cards
+            self._record_discovery(actor, discovery_options, option)
             if choice.shuffle_unselected_cards:
                 others = [key for slot, key in enumerate(choice.shuffle_unselected_cards) if slot != option]
                 if others:
@@ -926,6 +1038,191 @@ class DuelEngine:
             player.pending_cthun_choices = 0
             self._offer_cthun(actor, repeats=repeats)
 
+    @staticmethod
+    def _assemble_part(card: DuelCard) -> tuple[str, Spell] | None:
+        parts = [("battlecry", card.battlecry)] if card.battlecry and not card.deathrattle else (
+            [("deathrattle", card.deathrattle)] if card.deathrattle and not card.battlecry else []
+        )
+        unsupported_extra = (
+            card.board_triggers or card.end_turn_spell or card.board_growth or card.spell_damage
+            or card.wounded_spell_damage or card.end_turn_damage
+            or card.end_turn_attack_weakest or card.other_minions_attack_aura or card.murloc_attack_aura
+            or card.finja_summons or card.kindred_effect or card.summon_effect
+        )
+        if len(parts) != 1 or unsupported_extra:
+            return None
+        trigger, effect = parts[0]
+        if trigger not in {"battlecry", "deathrattle"}:
+            return None
+        if trigger == "deathrattle" and effect.targets:
+            return None
+        return trigger, effect
+
+    def _offer_assemble(self, actor: int, cost: int, token: str = "") -> None:
+        player = self.players[actor]
+        pool = tuple(key for key in self.summon_pools.get(RANDOM_MINION_POOL, ())
+                     if key in self.cards and not self.cards[key].effect
+                     and self.cards[key].collection_classes & {player.crest, "NEUTRAL"}
+                     and self._assemble_part(self.cards[key]) is not None)
+        parsed_token = set(token.split())
+        base_candidates = []
+        for key in pool:
+            card = self.cards[key]
+            if cost and card.cost != cost:
+                continue
+            if any(rule.startswith("class:") and rule.partition(":")[2] not in card.collection_classes
+                   for rule in parsed_token):
+                continue
+            if any(rule.startswith("tribe:") and rule.partition(":")[2] not in card.minion_types
+                   for rule in parsed_token):
+                continue
+            if "taunt" in parsed_token and not card.guard and "TAUNT" not in card.keywords:
+                continue
+            if "deathrattle" in parsed_token and not card.deathrattle:
+                continue
+            if "end_turn" in parsed_token and not card.end_turn_spell and not any(
+                event == "end_turn" for event, _ in card.board_triggers
+            ):
+                continue
+            base_candidates.append(key)
+        if not base_candidates:
+            return
+        base_key = self.rng.choice(base_candidates)
+        base = self.cards[base_key]
+        base_part = self._assemble_part(base)
+        if base_part is None:
+            return
+        options = [key for key in pool if key != base_key and base.cost <= self.cards[key].cost <= base.cost + 2]
+        if len(options) < 2:
+            return
+        side_keys = self.rng.sample(options, 2)
+        assembled = []
+        for side_key in side_keys:
+            side = self.cards[side_key]
+            side_part = self._assemble_part(side)
+            if side_part is None:
+                continue
+            for trigger, effect in (side_part, base_part):
+                if trigger != base_part[0] and (trigger == "battlecry" or not base_part[1].targets):
+                    variant = self._assembled_variant(base_key, trigger, base_part[1], base, base_part[0])
+                    if variant not in assembled:
+                        assembled.append(variant)
+            trigger, effect = base_part
+            if not side_part[1].targets or trigger == "battlecry":
+                variant = self._assembled_variant(base_key, trigger, side_part[1], side, side_part[0])
+                if variant not in assembled:
+                    assembled.append(variant)
+        if assembled:
+            self.choice = DiscoverChoice(actor, (), offered_cards=tuple(assembled), assembly=True)
+
+    @staticmethod
+    def _assemble_action_text(card: DuelCard, trigger: str) -> str:
+        text = card.description
+        keyword = "Cri de guerre :" if trigger == "battlecry" else "Râle d’agonie :"
+        start = text.casefold().find(keyword.casefold())
+        return text[start + len(keyword):].strip() if start >= 0 else text
+
+    def _assembled_variant(
+        self, base_key: str, trigger: str, effect: Spell, action_source: DuelCard, action_source_trigger: str,
+    ) -> str:
+        prefix = "Cri de guerre : " if trigger == "battlecry" else "Râle d’agonie : "
+        description = prefix + self._assemble_action_text(action_source, action_source_trigger)
+        changes = {
+            "description": description,
+            "battlecry": None,
+            "deathrattle": None,
+            "end_turn_spell": None,
+            "board_triggers": (),
+        }
+        if trigger == "battlecry":
+            changes["battlecry"] = effect
+        elif trigger == "deathrattle":
+            changes["deathrattle"] = effect
+        elif trigger == "end_turn":
+            changes["end_turn_spell"] = effect
+        else:
+            changes["board_triggers"] = ((trigger, effect),)
+        return self._variant(base_key, **changes)
+
+    def _offer_spell_composition(self, actor: int, composition: SpellComposition) -> None:
+        if composition.picks_remaining:
+            remaining = composition.remaining_effects
+            options = tuple(self.rng.sample(remaining, min(len(remaining), 3)))
+        else:
+            options = composition.spell_templates
+        self.choice = DiscoverChoice(actor, (), offered_cards=options, composition=composition)
+
+    def _offer_elise_craft(self, actor: int) -> None:
+        player = self.players[actor]
+        costs = {self.cards[key].cost for key in player.starting_deck if key in self.cards}
+        if len(costs) < 10:
+            return
+        options = []
+        for cost in (1, 5, 10):
+            key = f"duel_elise_cost:{cost}"
+            self.cards.setdefault(key, DuelCard(f"Lieu à {cost} mana", cost, f"Choisir un lieu de {cost} mana.",
+                                                art_id="TLC_100"))
+            options.append(key)
+        self.choice = DiscoverChoice(actor, (), offered_cards=tuple(options), elise_stage="cost")
+
+    def _choose_elise_craft(self, actor: int, choice: DiscoverChoice, index: object) -> None:
+        option = self._index(index, len(choice.offered_cards), "Cette option n’est pas proposée.")
+        chosen = choice.offered_cards[option]
+        if choice.elise_stage == "cost":
+            cost = int(chosen.rsplit(":", 1)[1])
+            effect_names = ("geyser", "armor", "raptors", "discover", "spellpower", "attack")
+            if cost > 1:
+                effect_names += ("copy",)
+            offered = []
+            for name in effect_names:
+                key = f"duel_elise_effect:{name}"
+                labels = {"geyser": "Geyser jaillissant", "armor": "Flot de lave",
+                          "raptors": "Nids de rapaces", "discover": "Inscriptions runiques",
+                          "spellpower": "Clair de lune radieux", "attack": "Plantes voraces",
+                          "copy": "Cristaux radieux"}
+                self.cards.setdefault(key, DuelCard(labels[name], 0, "Choisir cet effet.", art_id="TLC_100"))
+                offered.append(key)
+            self.choice = DiscoverChoice(actor, (), offered_cards=tuple(offered), elise_stage="effects",
+                                         elise_cost=cost)
+            return
+        effects = (*choice.elise_effects, chosen.rsplit(":", 1)[1])
+        remaining = tuple(key for key in choice.offered_cards if key != chosen)
+        if len(effects) < 2:
+            self.choice = replace(choice, offered_cards=remaining, elise_effects=effects)
+            return
+        cost = choice.elise_cost
+        effect_values = {"geyser": ("Geyser jaillissant", (1, 3, 5)[(1, 5, 10).index(cost)]),
+                         "armor": ("Flot de lave", {1: 3, 5: 6, 10: 12}[cost]),
+                         "raptors": ("Nids de rapaces", {1: 1, 5: 2, 10: 4}[cost]),
+                         "discover": ("Inscriptions runiques", {1: 1, 5: 4, 10: 7}[cost]),
+                         "spellpower": ("Clair de lune radieux", {1: 1, 5: 2, 10: 4}[cost]),
+                         "attack": ("Plantes voraces", {1: 1, 5: 2, 10: 4}[cost]),
+                         "copy": ("Cristaux radieux", {1: 0, 5: 3, 10: 5}[cost])}
+        descriptions = {"geyser": "Râle d’agonie : inflige {n} dégâts à tous les adversaires.",
+                       "armor": "Vous gagnez {n} points d’armure.",
+                       "raptors": "Invoque {n} rapace(s) 2/1 avec Ruée.",
+                       "discover": "Découvre un sort. Il coûte {n} cristaux de moins.",
+                       "spellpower": "Votre prochain sort bénéficie de Dégâts des sorts : +{n}.",
+                       "attack": "Vos personnages ont +{n} ATQ pendant ce tour.",
+                       "copy": "Invoque une copie {n}/{n} d’un serviteur allié."}
+        name = {1: "Jungle d’Un’Goro", 5: "Course à la terreur", 10: "Crête des flammes"}[cost]
+        steps = tuple(Spell(f"elise_{effect}", effect_values[effect][1]) for effect in effects if effect != "geyser")
+        geyser = next((Spell("enemy_team", effect_values["geyser"][1]) for effect in effects
+                       if effect == "geyser"), None)
+        key = f"duel_elise_location:{self.turn}:{len(self.cards)}"
+        description = "\n".join(descriptions[effect].format(n=effect_values[effect][1]) for effect in effects)
+        if geyser:
+            description = description.replace("Râle d’agonie : ", "Râle d’agonie : ", 1)
+        self.cards[key] = DuelCard(name, cost, description, 0, 2, effect="location",
+                                   art_id="TLC_100", spell=Spell("elise_location", cost,
+                                                                  token=",".join(effects),
+                                                                  targets="friendly_unit" if "copy" in effects else "",
+                                                                  steps=steps), deathrattle=geyser)
+        self.choice = None
+        if len(self.players[actor].hand) < self.hand_limit:
+            self.players[actor].hand.append(key)
+        self.history.append(f"{self.players[actor].name} crée {name}.")
+
     def _variant(self, key: str, **changes) -> str:
         self.generated_copies += 1
         card = self.cards[key]
@@ -984,6 +1281,18 @@ class DuelEngine:
                 if original in unit.augur_marked_cards:
                     unit.augur_marked_cards = tuple(replacement if key == original else key
                                                     for key in unit.augur_marked_cards)
+
+    def _is_aya_coin(self, key: str) -> bool:
+        original = self.cards[key].art_id or key
+        return original in {COIN, "GAME_005", "CFM_630", "CORE_CFM_630", *AYA_COINS}
+
+    def _replace_aya_coins(self, player: DuelPlayer) -> None:
+        if not player.upgraded_coin:
+            return
+        for slot, key in enumerate(player.hand):
+            if key != player.upgraded_coin and self._is_aya_coin(key):
+                self._replace_hand_card(player, slot, player.upgraded_coin)
+        player.deck[:] = [player.upgraded_coin if self._is_aya_coin(key) else key for key in player.deck]
 
     def _record_mana_spent(self, player: DuelPlayer, amount: int) -> dict[int, str]:
         previous = {}
@@ -1089,7 +1398,7 @@ class DuelEngine:
                 if effect.kind == "force_enemy_minions_to_attack_source":
                     self._force_enemy_minions_to_attack(actor, unit)
                 else:
-                    self._resolve_effect(actor, effect)
+                    self._resolve_effect(actor, effect, source_unit=unit)
             elif not unit.silenced and (growth := self.cards[unit.card_id].end_turn_destroy_right_growth):
                 position = next((slot for slot, ally in enumerate(player.board) if ally is unit), None)
                 if position is not None and position + 1 < len(player.board):
@@ -1178,9 +1487,15 @@ class DuelEngine:
     def _start_turn(self) -> None:
         self.turn += 1
         for side in self.players:
+            side.friendly_deaths_this_turn = 0
+        doomed = [unit for side in self.players for unit in side.board if self.active in unit.nightmare_destroy_for]
+        if doomed:
+            for unit in doomed:
+                unit.health = 0
+            self._resolve_deaths()
+        for side in self.players:
             side.hero_hits_this_turn = 0
             side.next_beast_discount = 0
-            side.friendly_deaths_this_turn = 0
             side.performer_groups.clear()
         player = self.players[self.active]
         player.minion_tax, player.pending_minion_tax = player.pending_minion_tax, 0
@@ -1218,6 +1533,9 @@ class DuelEngine:
                                           if turns > 1]
         player.hero_lifesteal = False
         awaken = []
+        starting_units = sorted(
+            (unit for unit in player.board if not unit.dormant_remaining), key=lambda unit: unit.order,
+        )
         for unit in player.board:
             unit.attacks = 0
             if unit.adapt_stealth:
@@ -1264,12 +1582,25 @@ class DuelEngine:
             if card.awaken:
                 self._resolve_effect(self.active, card.awaken)
         self._resolve_deaths()
-        scheduled, player.next_turn_effects = player.next_turn_effects, []
-        for source, effect in scheduled:
+        for unit in starting_units:
+            if any(side.resolve <= 0 for side in self.players):
+                return
+            if any(ally is unit for ally in player.board):
+                self._run_board_triggers(player, unit, "start_turn")
+                self._resolve_deaths()
+        scheduled = player.next_turn_effects
+        player.next_turn_effects = [
+            replace(entry, starts_remaining=entry.starts_remaining - 1)
+            for entry in scheduled if entry.starts_remaining > 1
+        ]
+        for entry in scheduled:
+            if entry.starts_remaining > 1:
+                continue
             if any(side.resolve == 0 for side in self.players):
                 break
-            self.history.append(f"{self.cards[source].name} se déclenche.")
-            self._resolve_effect(self.active, effect, spell_damage=self._spell_damage(player))
+            self.history.append(f"{self.cards[entry.source_card].name} se déclenche.")
+            self._resolve_effect(self.active, entry.effect, spell_damage=self._spell_damage(player),
+                                 source_card=entry.source_card)
             self._resolve_deaths()
         if all(side.resolve > 0 for side in self.players):
             if player.start_draw_discover_discount and player.deck:
@@ -1320,6 +1651,15 @@ class DuelEngine:
         return None
 
     def _receive_drawn(self, player: DuelPlayer, drawn: str) -> int | None:
+        if player.upgraded_coin and self._is_aya_coin(drawn):
+            drawn = player.upgraded_coin
+        reduction = sum(
+            self.cards[unit.card_id].drawn_card_cost_reduction
+            for unit in player.board if unit.health > 0 and not unit.silenced and not unit.dormant_remaining
+        )
+        if reduction:
+            drawn = self._variant(drawn, cost=max(0, self.cards[drawn].cost - reduction))
+        self._emit_draw_event(player, drawn)
         if len(player.hand) >= self.hand_limit:
             if player.overdraw_recovery_discount is not None:
                 player.overdrawn_cards.append(drawn)
@@ -1342,6 +1682,30 @@ class DuelEngine:
             return len(player.hand) - 1
         return None
 
+    def _emit_draw_event(self, player: DuelPlayer, drawn: str) -> None:
+        for unit in tuple(player.board):
+            if unit.health <= 0 or unit.silenced or unit.dormant_remaining:
+                continue
+            for event, effect in self.cards[unit.card_id].board_triggers:
+                if event == "draw_card":
+                    if effect.kind == "summon_draw_demon":
+                        token = "duel_drawn_demon"
+                        self.cards.setdefault(token, DuelCard(
+                            "Démon invoqué", 1, "Ruée", 1, 1, keywords=frozenset({"RUSH"}),
+                            minion_types=frozenset({"DEMON"}),
+                        ))
+                        if len(player.board) + len(player.locations) < self.board_limit:
+                            self._summon(player, token)
+                    else:
+                        self._run_board_triggers(player, unit, "draw_card")
+        opponent = self.players[0 if self.players[0] is not player else 1]
+        for watcher in tuple(opponent.board):
+            if (watcher.health <= 0 or watcher.silenced or watcher.dormant_remaining
+                    or (copy_cost := self.cards[watcher.card_id].opponent_draw_copy_cost) is None
+                    or len(opponent.hand) >= self.hand_limit):
+                continue
+            opponent.hand.append(self._variant(drawn, cost=copy_cost))
+
     def _return_overdrawn_cards(self) -> None:
         for player in self.players:
             free_slots = self.hand_limit - len(player.hand)
@@ -1353,11 +1717,26 @@ class DuelEngine:
                 self.history.append(f"{self.cards[key].name} revient dans la main de {player.name}.")
             del player.overdrawn_cards[:free_slots]
 
+    @staticmethod
+    def _record_spell_cast_while_held(player: DuelPlayer, held_cards: Iterable[str], school: str | None) -> None:
+        for key in set(held_cards):
+            player.spells_cast_while_held[key] = player.spells_cast_while_held.get(key, 0) + 1
+            if school:
+                signature = (key, school)
+                player.school_spells_cast_while_held[signature] = (
+                    player.school_spells_cast_while_held.get(signature, 0) + 1
+                )
+
     def _cast_automatically(
         self, actor: int, key: str, preferred_target: object = None, *, prefer_enemy: bool = False,
     ) -> None:
         player = self.players[actor]
         card = self.cards[key]
+        if card.is_spell:
+            held_cards = list(player.hand)
+            if key in held_cards:
+                held_cards.remove(key)
+            self._record_spell_cast_while_held(player, held_cards, card.spell_school)
         oathbinder_count = len(player.oathbinder_auras)
         self.history.append(f"{player.name} lance automatiquement {card.name}.")
         if card.effect == "coin":
@@ -1397,7 +1776,7 @@ class DuelEngine:
             player.corpses -= spell.corpse_cost
             self._resolve_effect(actor, spell, target, spell_damage=self._spell_damage(player), source_card=key)
             while self.choice is not None and self.choice.actor == actor:
-                count = len(self.choice.offered_cards or self.choice.deck_slots)
+                count = len(self.choice.offered_cards or self.choice.deck_slots) - int(self.choice.refreshable_spells)
                 self._choose(actor, 0 if self.choice.cthun_options else self.rng.randrange(count))
         player.overload_next += card.overload
         player.overload_total += card.overload
@@ -1509,7 +1888,8 @@ class DuelEngine:
         return unit
 
     def _place_location(self, player: DuelPlayer, key: str) -> None:
-        player.locations.append(Location(key, self.cards[key].health, self.turn))
+        player.locations.append(Location(key, self.cards[key].health, self.turn,
+                                         self.cards[key].deathrattle))
         self._wake_minions_on_full_board(player)
 
     def _wake_minions_on_full_board(self, player: DuelPlayer) -> None:
@@ -1580,16 +1960,50 @@ class DuelEngine:
                 unit.return_control_to = None
 
     def _grow_for(self, player: DuelPlayer, event: str, *, exclude: Unit | None = None,
-                  recipient: Unit | None = None) -> None:
-        for unit in player.board:
+                  recipient: Unit | None = None, qualifier: str = "") -> None:
+        units = sorted(player.board, key=lambda unit: unit.order) if event == "cast_spell" else tuple(player.board)
+        for unit in units:
             if (unit is exclude or unit is recipient or unit.silenced or unit.dormant_remaining
                     or unit.health <= 0):
                 continue
             growth = self.cards[unit.card_id].board_growth
             if growth and growth[0] == event:
-                self._buff(recipient if recipient is not None else unit, growth[1], growth[2])
+                self._buff(recipient if event == "summoned_minion" and recipient is not None else unit,
+                           growth[1], growth[2])
                 if event == "enemy_death_bonus":
                     self._grant_random_bonus(unit, on_own_turn=True)
+            self._run_board_triggers(player, unit, event, recipient, qualifier=qualifier)
+
+    def _run_board_triggers(
+        self, player: DuelPlayer, unit: Unit, event: str, recipient: Unit | None = None, *, qualifier: str = "",
+    ) -> None:
+        if unit.health <= 0 or unit.silenced or unit.dormant_remaining:
+            return
+        actor = 0 if self.players[0] is player else 1
+        for trigger, effect in self.cards[unit.card_id].board_triggers:
+            if trigger != event and not (qualifier and trigger == f"{event}:{qualifier}"):
+                continue
+            if event == "end_turn" and effect.kind == "buff_distinct_minion_types":
+                seen = set()
+                for ally in player.board:
+                    types = self.cards[ally.card_id].minion_types
+                    if ally is unit or ally.health <= 0 or ally.dormant_remaining or not types:
+                        continue
+                    if seen.isdisjoint(types):
+                        self._buff(ally, effect.amount, effect.extra)
+                        seen.update(types)
+                continue
+            if event == "end_turn" and effect.kind == "buff_random_other_minion_attack":
+                candidates = [ally for ally in player.board if ally is not unit and ally.health > 0
+                              and not ally.dormant_remaining]
+                if candidates:
+                    self._buff(self.rng.choice(candidates), effect.amount, 0)
+                continue
+            if not effect.targets:
+                self._resolve_effect(actor, effect, source_unit=unit)
+            elif recipient is not None and recipient.health > 0 and not recipient.dormant_remaining:
+                self._spell(actor, effect.kind, effect.amount, effect.targets, None,
+                            selected=recipient, extra=effect.extra, respect_elusive=False)
 
     def _grant_random_bonus(self, unit: Unit, *, on_own_turn: bool) -> None:
         if unit.health <= 0 or unit.silenced or unit.dormant_remaining:
@@ -1601,7 +2015,9 @@ class DuelEngine:
                 options.remove("RUSH")
         if not options:
             return
-        keyword = self.rng.choice(options)
+        self._grant_bonus(unit, self.rng.choice(options))
+
+    def _grant_bonus(self, unit: Unit, keyword: str) -> None:
         unit.granted_keywords |= {keyword}
         if keyword == "TAUNT":
             unit.granted_taunt = True
@@ -1609,7 +2025,7 @@ class DuelEngine:
             unit.shield = True
         elif keyword == "REBORN":
             unit.reborn = True
-        elif keyword == "RUSH":
+        elif keyword == "RUSH" and unit.summoned and not unit.attacks:
             unit.ready = not unit.frozen_until
 
     def _herald_token(self, player: DuelPlayer, key: str, *, rush: bool = False) -> str:
@@ -1622,9 +2038,10 @@ class DuelEngine:
                 1, "À son invocation, donne de l’ATQ à votre héros pour ce tour.",
                 factor, factor, art_id=key, hero_attack_on_summon=factor,
             ))
-        elif key == "CATA_565t":
+        elif key in {"CATA_565t", "CATA_153t", "CATA_153t1"}:
             self.cards.setdefault(variant, DuelCard(
-                "Soldat d’Al’Akir", 1, f"Les serviteurs adjacents ont +{factor} ATQ.",
+                "Soldat d’Al’Akir" if key == "CATA_565t" else "Main chargée d’Al’Akir",
+                1, f"Les serviteurs adjacents ont +{factor} ATQ.",
                 factor, 2 * factor, art_id=key, adjacent_attack_bonus=factor,
                 minion_types=frozenset({"ELEMENTAL"}), collection_classes=frozenset({"SHAMAN"}),
             ))
@@ -1644,9 +2061,9 @@ class DuelEngine:
                 factor, factor, art_id=key, summon_effect=Spell("generate_minion_for_health", cost),
                 minion_types=frozenset({"DRAGON", "UNDEAD"}), collection_classes=frozenset({"DEATHKNIGHT"}),
             ))
-        elif key == "CATA_158t":
+        elif key in {"CATA_158t", "CATA_154t", "CATA_154t1"}:
             self.cards.setdefault(variant, DuelCard(
-                "Soldat de Sinestra", 1,
+                "Soldat de Sinestra" if key == "CATA_158t" else "Aile de Sinestra", 1,
                 f"À son invocation, obtient un sort aléatoire d’une autre classe. Il coûte {factor} mana de moins.",
                 factor, factor, art_id=key, summon_effect=Spell("generate_other_class_spell", factor),
                 minion_types=frozenset({"DRAGON"}), collection_classes=frozenset({"ROGUE"}),
@@ -1685,14 +2102,24 @@ class DuelEngine:
     def _resolve_deaths(self) -> list[list[int]]:
         first_wave = []
         while True:
-            for actor, target in self.pending_damage_destruction:
+            while self.pending_damage_effects:
+                actor, target, effect = self.pending_damage_effects.pop(0)
+                if effect is not None:
+                    if effect.kind == "on_damage_gain_attack":
+                        if target is not None and target.health > 0:
+                            self._buff(target, effect.amount, 0)
+                        self._gain_armor(self.players[actor], effect.extra)
+                    elif effect.kind == "reflect_damage_to_hero":
+                        self._damage_hero(self.players[actor], effect.amount)
+                    else:
+                        self._resolve_effect(actor, effect)
+                    continue
                 if target is None:
                     candidates = [rival for rival in self.players[1 - actor].board
                                   if rival.health > 0 and not rival.dormant_remaining]
                     target = self.rng.choice(candidates) if candidates else None
                 if target is not None:
                     target.health = 0
-            self.pending_damage_destruction.clear()
             boards = [tuple(player.board) for player in self.players]
             dead = [(unit.order, seat, slot, unit) for seat, board in enumerate(boards)
                     for slot, unit in enumerate(board) if unit.health <= 0]
@@ -1726,6 +2153,9 @@ class DuelEngine:
                                       for unit in boards[seat] if unit.health <= 0)
             for _, seat, slot, unit in sorted(dead, key=lambda event: event[0]):
                 player = self.players[seat]
+                self._grow_for(player, "friendly_death")
+                base_key = self.cards[unit.card_id].art_id
+                player.fallen_minion_keys.append(base_key if base_key in self.cards else unit.card_id)
                 if seat != self.active and len(player.hand) < self.hand_limit:
                     secret = self._find_secret(player, "secret_duplicate")
                     if secret:
@@ -1792,6 +2222,7 @@ class DuelEngine:
                 player.discarded.append(key)
                 discarded.append(key)
                 self.history.append(f"{player.name} se défausse de {self.cards[key].name}.")
+                self._emit_discard_event(player)
         for key in discarded:
             self._trigger_off_board_deathrattle(key)
 
@@ -1805,7 +2236,12 @@ class DuelEngine:
                 player.hand.remove(other)
                 player.discarded.append(other)
                 self.history.append(f"{player.name} se défausse de {self.cards[other].name}.")
+                self._emit_discard_event(player)
                 self._trigger_off_board_deathrattle(other)
+
+    def _emit_discard_event(self, player: DuelPlayer) -> None:
+        for unit in tuple(player.board):
+            self._run_board_triggers(player, unit, "discard_card")
 
     def _impfernal_burst(self, amount: int, source: Unit | None = None) -> None:
         for player in self.players:
@@ -1929,7 +2365,16 @@ class DuelEngine:
         if final_use:
             locations.pop(slot)
         try:
-            motion = self._resolve_effect(actor, effect, target, respect_elusive=False)
+            if effect.kind == "elise_location":
+                motion = None
+                for step in sorted(effect.steps, key=lambda item: item.kind == "elise_discover"):
+                    result = self._resolve_effect(actor, step, target, respect_elusive=False)
+                    motion = result or motion
+            else:
+                motion = self._resolve_effect(actor, effect, target, respect_elusive=False)
+            if final_use and location.deathrattle:
+                result = self._resolve_effect(actor, location.deathrattle, respect_elusive=False)
+                motion = result or motion
         except ValueError:
             if final_use:
                 locations.insert(slot, location)
@@ -2041,21 +2486,46 @@ class DuelEngine:
         )
         return bool(same_type or card.spell_school in player.previous_spell_schools)
 
-    def _active_battlecry(self, player: DuelPlayer, card: DuelCard) -> Spell | None:
+    def _active_battlecry(self, player: DuelPlayer, card: DuelCard, hand_index: int | None = None) -> Spell | None:
         battlecry = card.battlecry
         if battlecry and battlecry.kind == "kindred_attack_damage" and not self._has_kindred(player, card):
             return None
+        if battlecry is None and card.bonus:
+            if card.condition == "combo" and player.cards_played > 0:
+                return card.bonus
+            if card.condition == "marginal" and hand_index is not None and hand_index in {0, len(player.hand) - 1}:
+                return card.bonus
         return battlecry
 
     def _mana_cost(self, actor: int, card: DuelCard, *, slot: int | None = None) -> int:
         player, enemy = self.players[actor], self.players[1 - actor]
+        discount_keys = self._next_card_discount_keys(card)
+        set_cost = None
         enemy_minions = sum(not unit.dormant_remaining for unit in enemy.board)
         reduction = card.cost_per_card_in_hand * len(player.hand) + card.cost_per_enemy_minion * enemy_minions
         reduction += card.cost_per_combo_played * player.combo_cards_played
         reduction += card.cost_per_enemy_hero_hit * enemy.hero_hits_this_turn
         reduction += player.next_card_discount
+        for key in discount_keys:
+            discount = player.next_card_type_discounts.get(key)
+            if discount is None:
+                continue
+            mode, amount = discount
+            if mode == "set":
+                set_cost = amount
+            else:
+                reduction += amount
         reduction += card.discount_per_hero_power * player.powers_used
         reduction += card.discount_per_overload * player.overload_total
+        for counter, amount in card.cost_discounts:
+            if counter == "cards_played":
+                reduction += amount * player.cards_played
+            elif counter == "minions_died":
+                reduction += amount * (player.friendly_deaths_this_turn + enemy.friendly_deaths_this_turn)
+            elif counter == "weapon_attack":
+                reduction += amount * player.weapon_attack
+            elif counter == "coins_in_hand":
+                reduction += amount * sum(self._is_aya_coin(key) for key in player.hand)
         if card.condition == "marginal":
             reduction += player.next_outcast_discount
         if not card.effect:
@@ -2085,7 +2555,8 @@ class DuelEngine:
             reduction -= player.next_turn_spell_tax
         elif not card.effect and card.spell_damage:
             reduction += player.next_spell_damage_minion_discount
-        cost = player.energy if card.spell and card.spell.kind == "march_to_war" else card.cost
+        cost = (player.energy if card.spell and card.spell.kind == "march_to_war"
+                else set_cost if set_cost is not None else card.cost)
         if card.free_on_turn == self.turn:
             cost = 0
         if card.spell and card.spell.kind == "draw_for_each_school_discount":
@@ -2103,6 +2574,21 @@ class DuelEngine:
             if any(key in self.cards and self.cards[key].legendary for key in controlled):
                 cost = card.legendary_board_cost
         return max(0, cost - reduction)
+
+    @staticmethod
+    def _next_card_discount_keys(card: DuelCard) -> tuple[str, ...]:
+        keys = []
+        if card.effect == "secret":
+            keys.append("secret")
+        if card.condition == "combo":
+            keys.append("combo")
+        if card.minion_types & {"ELEMENTAL", "ALL"}:
+            keys.append("ELEMENTAL")
+        return tuple(keys)
+
+    def _consume_next_card_type_discounts(self, player: DuelPlayer, card: DuelCard) -> None:
+        for key in self._next_card_discount_keys(card):
+            player.next_card_type_discounts.pop(key, None)
 
     def _payment_resource(self, player: DuelPlayer, card: DuelCard, cost: int | None = None) -> str:
         if card.pays_corpses:
@@ -2198,7 +2684,7 @@ class DuelEngine:
         battlecry_target = None
         devourer_targets = []
         if not card.effect:
-            active_battlecry = self._active_battlecry(player, card)
+            active_battlecry = self._active_battlecry(player, card, index)
             targeted = active_battlecry and active_battlecry.targets
             placement = position if targeted or position is not None else target
             if enemy_placement:
@@ -2221,23 +2707,29 @@ class DuelEngine:
                 # The arriving minion cannot target itself. Resolve the reference before insertion.
                 if target is not None:
                     battlecry_target = self._validate_spell_target(
-                        actor, card.battlecry.kind, card.battlecry.targets, target, respect_elusive=False,
+                        actor, active_battlecry.kind, active_battlecry.targets, target, respect_elusive=False,
                     )
-                    if card.battlecry.kind == "steal_by_source_health" and battlecry_target.health > card.health:
+                    if active_battlecry.kind == "steal_by_source_health" and battlecry_target.health > card.health:
                         raise ValueError("Ce serviteur adverse a trop de PV.")
-                elif card.battlecry.targets.endswith("_character") or card.battlecry.targets == "any_hero" or any(
+                elif active_battlecry.targets.endswith("_character") or active_battlecry.targets == "any_hero" or any(
                     self._targetable(unit, friendly, False)
                     for friendly, board in ((True, allies), (False, rivals))
-                    if not friendly or not card.battlecry.targets.startswith("enemy_")
-                    if friendly or not card.battlecry.targets.startswith("friendly_")
+                    if not friendly or not active_battlecry.targets.startswith("enemy_")
+                    if friendly or not active_battlecry.targets.startswith("friendly_")
                     for unit in board
-                    if card.battlecry.kind != "steal_by_source_health" or unit.health <= card.health
-                    if card.battlecry.targets != "friendly_undead"
-                    or self.cards[unit.card_id].minion_types & {"UNDEAD", "ALL"}
-                    if card.battlecry.targets != "friendly_deathrattle" or self._has_deathrattle(unit)
+                    if active_battlecry.kind != "steal_by_source_health" or unit.health <= card.health
+                    if active_battlecry.targets not in TARGET_TRIBES
+                    or self.cards[unit.card_id].minion_types & {TARGET_TRIBES[active_battlecry.targets], "ALL"}
+                    if active_battlecry.targets != "friendly_deathrattle" or self._has_deathrattle(unit)
                 ):
                     raise ValueError("Choisis une cible pour le Cri de guerre.")
 
+        corrupt_slots = tuple(
+            slot - int(slot > index) for slot, key in enumerate(player.hand)
+            if slot != index and (held_spell := self.cards[key].spell) is not None
+            and held_spell.kind == "shaladrassil" and held_spell.amount == 0
+            and mana_cost > self._mana_cost(actor, self.cards[key], slot=slot)
+        )
         counter_kind = "counter_spell" if card.is_spell else "counter_minion" if not card.effect else None
         counter = next((key for key in enemy.secrets if self.cards[key].spell.kind == counter_kind), None)
         if counter:
@@ -2246,8 +2738,10 @@ class DuelEngine:
             player.hand.pop(index)
             player.energy -= mana_cost
             self._record_mana_spent(player, mana_cost)
+            self._corrupt_shaladrassil(player, corrupt_slots)
             player.resolve -= health_cost
             player.corpses -= corpse_cost
+            self._consume_next_card_type_discounts(player, card)
             player.next_card_discount = 0
             if card.condition == "marginal":
                 player.next_outcast_discount = 0
@@ -2274,6 +2768,10 @@ class DuelEngine:
             if card.spell_school:
                 player.spell_schools_played.add(card.spell_school)
             enemy.secrets.remove(counter)
+            if card.is_spell:
+                self._record_spell_cast_while_held(
+                    player, player.hand[:index] + player.hand[index + 1:], card.spell_school,
+                )
             self.history.append(f"{self.cards[counter].name} contre {card.name}.")
             if mana_cost and not player.energy:
                 self._grow_for(player, "last_mana")
@@ -2285,14 +2783,20 @@ class DuelEngine:
         motion = None
         # A spell leaves the hand before it resolves, including when it draws cards.
         player.hand.pop(index)
+        if card.is_spell:
+            self._record_spell_cast_while_held(player, player.hand, card.spell_school)
         player.energy -= mana_cost
         spent_mana_cards = self._record_mana_spent(player, mana_cost)
+        for slot, key in self._corrupt_shaladrassil(player, corrupt_slots).items():
+            spent_mana_cards.setdefault(slot, key)
         player.resolve -= health_cost
         player.corpses -= corpse_cost
         spent_last_mana = bool(mana_cost and not player.energy)
         previous_discount = player.next_spell_discount
         previous_card_discount = player.next_card_discount
         previous_outcast_discount = player.next_outcast_discount
+        previous_type_discounts = player.next_card_type_discounts.copy()
+        self._consume_next_card_type_discounts(player, card)
         player.next_card_discount = 0
         if card.condition == "marginal":
             player.next_outcast_discount = 0
@@ -2320,6 +2824,7 @@ class DuelEngine:
                 player.next_spell_discount = previous_discount
                 player.next_card_discount = previous_card_discount
                 player.next_outcast_discount = previous_outcast_discount
+                player.next_card_type_discounts = previous_type_discounts
                 raise
         player.overload_next += card.overload
         player.overload_total += card.overload
@@ -2340,12 +2845,14 @@ class DuelEngine:
         if card.effect:
             player.blood_runes_played += card.blood_runes
         player.combo_cards_played += card.condition == "combo"
+        if card.condition == "combo":
+            self._grow_for(player, "play_combo")
         player.minion_types_played.update(card.minion_types)
         if card.spell_school:
             player.spell_schools_played.add(card.spell_school)
+        minion_combo = not card.effect and card.condition in {"combo", "marginal"}
         if spent_last_mana:
             self._grow_for(player, "last_mana")
-        minion_combo = not card.effect and card.condition == "combo"
         if card.bonus and bonus_active and not minion_combo:
             self._resolve_effect(actor, card.bonus)
         if not card.effect:
@@ -2444,6 +2951,23 @@ class DuelEngine:
                         self._offer_health_to_steal(actor, unit, card.battlecry.amount, card.battlecry.extra)
                     elif card.battlecry.kind == "madness_discover":
                         self._resolve_effect(actor, Spell("madness_discover", self._unit_attack(actor, unit)))
+                    elif card.battlecry.kind == "scion_discover_rune":
+                        pool = self.summon_pools.get(("discover_rune_card", 0), ())
+                        options = []
+                        for rune, _ in RUNE_BONUSES:
+                            candidates = [key for key in pool if key not in options and getattr(self.cards[key], rune)]
+                            if candidates:
+                                options.append(self.rng.choice(candidates))
+                        if options:
+                            self.choice = DiscoverChoice(actor, (), offered_cards=tuple(options),
+                                                         source_unit=unit, scion_discovery=True)
+                    elif card.battlecry.kind == "alakir_attack_minions":
+                        attack = self._unit_attack(actor, unit)
+                        pool = [key for key in self.summon_pools.get(RANDOM_MINION_POOL, ())
+                                if self.cards[key].cost == attack]
+                        if pool:
+                            for _ in range(min(card.battlecry.amount, self.hand_limit - len(player.hand))):
+                                player.hand.append(self._variant(self.rng.choice(pool), cost=1))
                     elif card.battlecry.kind == "augur_mark_enemy_hand" and enemy.hand:
                         slots = tuple(self.rng.sample(range(len(enemy.hand)), min(card.battlecry.amount, len(enemy.hand))))
                         self.choice = DiscoverChoice(actor, (), offered_cards=tuple(enemy.hand[slot] for slot in slots),
@@ -2509,7 +3033,9 @@ class DuelEngine:
                         if len(allies) + len(player.locations) < self.board_limit:
                             self._summon(player, card_id)
                     elif battlecry_target is not None:
-                        if card.battlecry.kind == "silence":
+                        if card.battlecry.kind == "conditional_effect":
+                            self._resolve_effect(actor, card.battlecry, target, source_unit=unit, source_card=card_id)
+                        elif card.battlecry.kind == "silence":
                             self._silence(battlecry_target)
                         elif card.battlecry.kind == "steal_by_source_health":
                             if battlecry_target.health <= unit.health and any(
@@ -2535,6 +3061,8 @@ class DuelEngine:
                             self._damage_unit(battlecry_target, card.battlecry.amount)
                             if battlecry_target.health > 0:
                                 self._buff(unit, 0, 6, taunt=True)
+                        elif card.battlecry.kind == "damage_hero_attack":
+                            self._damage_unit(battlecry_target, self._hero_attack(player))
                         elif card.battlecry.kind == "kindred_attack_damage":
                             times = 2 if player.double_kindred_charges else 1
                             if player.double_kindred_charges:
@@ -2545,7 +3073,8 @@ class DuelEngine:
                         else:
                             effect = card.battlecry
                             self._spell(actor, effect.kind, effect.amount, effect.targets, target,
-                                        selected=battlecry_target)
+                                        selected=battlecry_target, token=effect.token, extra=effect.extra,
+                                        summon_cards=effect.summon_cards, drawn_stat_bonus=effect.drawn_stat_bonus)
                     elif card.battlecry.kind == "adapt_self":
                         if self.choice and self.choice.adapting and self.choice.source_unit is unit:
                             self.choice = replace(self.choice, repeats=self.choice.repeats + card.battlecry.amount)
@@ -2574,7 +3103,7 @@ class DuelEngine:
                                     and self.cards[ally.card_id].minion_types & {"MURLOC", "ALL"}):
                                 self._buff(ally, 0, card.battlecry.amount)
                     elif not card.battlecry.targets:
-                        self._resolve_effect(actor, card.battlecry)
+                        self._resolve_effect(actor, card.battlecry, None, source_unit=unit, source_card=card_id)
             if card.kindred_effect and self._has_kindred(player, card):
                 times = 2 if player.double_kindred_charges else 1
                 if player.double_kindred_charges:
@@ -2591,7 +3120,8 @@ class DuelEngine:
                     else:
                         self._resolve_effect(actor, card.kindred_effect)
             if card.bonus and bonus_active and minion_combo:
-                self._resolve_effect(actor, card.bonus)
+                self._resolve_effect(actor, card.bonus, target if card.bonus.targets else None,
+                                     source_unit=unit, source_card=card_id)
             player.blood_runes_played += card.blood_runes
             if wardens and unit.health > 0:
                 self._buff(unit, 3 * len(wardens), 3 * len(wardens))
@@ -2603,7 +3133,9 @@ class DuelEngine:
                     allies.append(replace(unit, order=self.summon_order, played_at=None,
                                           return_control_to=None,
                                           devoured_minions=unit.devoured_minions.copy()))
-            self._grow_for(player, "play_minion", exclude=unit)
+            self._grow_for(player, "play_minion", recipient=unit)
+            if card.battlecry or card.options:
+                self._grow_for(player, "play_battlecry", recipient=unit)
             for source in bonus_sources:
                 if (any(ally is source for ally in allies) and source.health > 0
                         and not source.silenced and not source.dormant_remaining):
@@ -2642,6 +3174,11 @@ class DuelEngine:
             self._heal_hero(player, 3)
         self._after_spell_cast(player, card, cost, oathbinder_count, played=True, key=card_id)
         if card.is_spell and card.recast_if_played_on_turn == self.turn:
+            player.pending_spell_recasts.append((card_id, target))
+        if (card.is_spell and card.collection_classes - {"NEUTRAL"}
+                and player.crest not in card.collection_classes
+                and any(ally.health > 0 and not ally.silenced and not ally.dormant_remaining
+                        and self.cards[ally.card_id].doubles_other_class_spells for ally in player.board)):
             player.pending_spell_recasts.append((card_id, target))
         if card.is_spell and enemy.secrets:
             player.secret_play_events.append(card_id)
@@ -2693,10 +3230,11 @@ class DuelEngine:
                     twinspell_copy="",
                 ))
                 player.hand.append(token)
-            self._grow_for(player, "cast_spell")
             school = card.spell_school
             if school:
                 player.spell_schools_cast.add(school)
+            self._grow_for(player, "cast_spell", qualifier=school or "")
+            self._grow_for(self.players[0 if self.players[0] is not player else 1], "opponent_cast_spell")
             if played and school == "NATURE":
                 free_slots = self.board_limit - len(player.board) - len(player.locations)
                 for _ in range(min(player.nature_whelp_triggers, free_slots)):
@@ -2841,8 +3379,161 @@ class DuelEngine:
 
     def _resolve_effect(
         self, actor: int, spell: Spell, target: object = None, *, spell_damage: int = 0, respect_elusive: bool = True,
-        source_card: str = "",
+        source_card: str = "", source_unit: Unit | None = None,
     ) -> dict | None:
+        if spell.kind == "scheduled_sequence" and spell.amount > 0:
+            self.players[actor].next_turn_effects.append(ScheduledEffect(
+                source_card, replace(spell, kind="sequence", amount=0), starts_remaining=spell.amount,
+            ))
+            return None
+        if spell.kind == "conditional_effect":
+            player = self.players[actor]
+            check, _, tribe = spell.token.partition(":")
+            if check == "hand_tribe":
+                passes = any(self.cards[key].minion_types & {tribe, "ALL"} for key in player.hand)
+            elif check == "hand_school":
+                passes = any(self.cards[key].is_spell and self.cards[key].spell_school == tribe for key in player.hand)
+            elif check in {"board_tribe", "other_board_tribe", "only_source"}:
+                present = [unit for unit in player.board if unit.health > 0 and not unit.dormant_remaining]
+                if check == "only_source":
+                    passes = all(unit is source_unit for unit in present)
+                else:
+                    passes = any(
+                        (check != "other_board_tribe" or unit is not source_unit)
+                        and self.cards[unit.card_id].minion_types & {tribe, "ALL"} for unit in present
+                    )
+            elif check in {"deck_odd_cost", "deck_even_cost"}:
+                costs = [self.cards[key].cost for key in player.deck if key in self.cards]
+                parity = 1 if check == "deck_odd_cost" else 0
+                passes = bool(costs) and all(cost % 2 == parity for cost in costs)
+            elif check == "deck_size_max":
+                passes = len(player.deck) <= int(tribe)
+            elif check == "max_mana_min":
+                passes = player.max_mana >= int(tribe)
+            elif check == "spells_this_turn":
+                passes = len(player.spells_played_this_turn) >= int(tribe)
+            elif check == "spell_school_this_turn":
+                passes = tribe in player.spell_schools_played
+            elif check == "cast_spell_previous_turn":
+                passes = bool(player.spells_played_previous_turn)
+            elif check == "spell_cast_while_held":
+                passes = player.spells_cast_while_held.get(source_card, 0) >= int(tribe)
+            elif check == "school_spell_cast_while_held":
+                passes = player.school_spells_cast_while_held.get((source_card, tribe), 0) > 0
+            elif check == "overload_locked":
+                passes = bool(player.overload_locked or player.overload_next)
+            elif check == "hero_power_this_turn":
+                passes = player.power_used
+            elif check == "hero_attacked_this_turn":
+                passes = player.hero_attacks > 0
+            elif check == "armor_positive":
+                passes = player.armor > 0
+            elif check == "board_spell_damage":
+                passes = self._spell_damage(player) > 0
+            elif check == "board_stealth":
+                passes = any(unit.health > 0 and unit.stealth for unit in player.board)
+            elif check == "board_frozen":
+                passes = any(unit.health > 0 and unit.frozen_until > self.turn for unit in player.board)
+            elif check == "board_attack_min":
+                passes = any(unit.health > 0 and unit.attack >= int(tribe) for unit in player.board)
+            elif check == "board_health_count":
+                health, _, required = tribe.partition(":")
+                passes = sum(unit.health == int(health) for unit in player.board if unit.health > 0) >= int(required)
+            elif check == "source_cost":
+                source = self.cards.get(source_card)
+                passes = bool(source and source.cost == int(tribe))
+            elif check in {"deck_no_duplicates", "starting_deck_no_duplicates"}:
+                deck = player.starting_deck if check == "starting_deck_no_duplicates" else player.deck
+                names = [self.cards[key].name.casefold() for key in deck if key in self.cards]
+                passes = len(names) == len(set(names))
+            elif check == "deck_no_neutral":
+                passes = all(
+                    "NEUTRAL" not in (self.cards[key].collection_classes or frozenset())
+                    for key in player.deck if key in self.cards
+                )
+            elif check == "previous_turn_minion_type":
+                passes = bool(player.previous_minion_types & {tribe, "ALL"})
+            else:
+                passes = {
+                    "secret": bool(player.secrets),
+                    "location": bool(player.locations),
+                    "friendly_death": player.friendly_deaths_this_turn > 0,
+                    "weapon": player.durability > 0,
+                    "deck_minimum": len(player.deck) >= spell.amount,
+                    "hero_health_maximum": player.resolve <= spell.amount,
+                }.get(check, False)
+            if not passes:
+                return None
+            if spell.steps:
+                for step in spell.steps:
+                    self._resolve_effect(actor, step, target, spell_damage=spell_damage, source_card=source_card,
+                                         source_unit=source_unit)
+                return None
+        if spell.kind == "buff_source_minion":
+            if source_unit is not None and source_unit.health > 0:
+                self._buff(source_unit, spell.amount, spell.extra)
+                for keyword in spell.token.split():
+                    self._grant_bonus(source_unit, keyword)
+            return None
+        if spell.kind == "combo_stats_from_cards":
+            if source_unit is not None and source_unit.health > 0:
+                played_before = max(0, self.players[actor].cards_played - 1)
+                self._buff(source_unit, spell.amount * played_before, spell.extra * played_before)
+            return None
+        if spell.kind == "set_source_attack":
+            if source_unit is not None and source_unit.health > 0:
+                source_unit.attack = spell.amount
+            return None
+        if spell.kind == "heal_and_shield_hero":
+            self._heal_hero(self.players[actor], spell.amount)
+            self.players[actor].hero_shield = True
+            return None
+        if source_unit is not None and spell.kind in {"freeze_source", "damage_source", "source_attack_from_weapon", "buff_adjacent"}:
+            player = self.players[actor]
+            if spell.kind == "freeze_source":
+                self._freeze(source_unit, True, source_unit.ready)
+            elif spell.kind == "damage_source":
+                dealt = self._damage_unit(source_unit, spell.amount)
+                if "LIFESTEAL" in self._keywords(source_unit):
+                    self._heal_hero(player, dealt)
+            elif spell.kind == "source_attack_from_weapon":
+                self._buff(source_unit, player.weapon_attack, 0)
+            else:
+                board = next(side.board for side in self.players if any(unit is source_unit for unit in side.board))
+                index = next(slot for slot, unit in enumerate(board) if unit is source_unit)
+                for neighbor in board[max(0, index - 1):index] + board[index + 1:index + 2]:
+                    if neighbor.health > 0 and not neighbor.dormant_remaining:
+                        self._buff(neighbor, spell.amount, spell.extra, taunt=spell.token == "TAUNT")
+            return None
+        if spell.kind == "if_unspent_mana" and self.players[actor].energy <= 0:
+            return None
+        if spell.kind == "copy_source_minion":
+            if source_unit is not None and source_unit.health > 0 and self._unit_attack(actor, source_unit) >= spell.extra:
+                for _ in range(spell.amount):
+                    self._summon_unit_copy(self.players[actor], source_unit)
+            return None
+        if spell.steps:
+            self._validate_spell_target(actor, spell.steps[0].kind, spell.targets, target,
+                                        respect_elusive=respect_elusive)
+            motion = None
+            for index, step in enumerate(spell.steps):
+                result = self._resolve_effect(actor, step, target if index == 0 else None,
+                                              spell_damage=spell_damage, respect_elusive=respect_elusive,
+                                              source_card=source_card, source_unit=source_unit)
+                motion = motion or result
+            return motion
+        if spell.kind == "buff_filtered_ally":
+            filters = set(spell.token.split())
+            tribe = next((value.removeprefix("tribe:") for value in filters if value.startswith("tribe:")), "")
+            eligible = [
+                unit for unit in self.players[actor].board if unit.health > 0 and not unit.dormant_remaining
+                and ("other" not in filters or unit is not source_unit)
+                and ("wounded" not in filters or unit.health < self._max_health(unit))
+                and (not tribe or self.cards[unit.card_id].minion_types & {tribe, "ALL"})
+            ]
+            if eligible:
+                self._buff(self.rng.choice(eligible), spell.amount, spell.extra)
+            return None
         amount = spell.amount + spell_damage if spell.kind in SPELL_DAMAGE_EFFECTS else spell.amount
         if spell.kind == "damage_with_double_spell_power":
             spell = replace(spell, kind="damage")
@@ -2853,7 +3544,7 @@ class DuelEngine:
             spell = replace(spell, extra=spell_damage)
         return self._spell(actor, spell.kind, amount, spell.targets, target,
                            respect_elusive=respect_elusive, token=spell.token, extra=spell.extra,
-                           source_card=source_card, summon_cards=spell.summon_cards)
+                           source_card=source_card, summon_cards=spell.summon_cards, drawn_stat_bonus=spell.drawn_stat_bonus)
 
     def _spell_damage(self, player: DuelPlayer) -> int:
         return sum(self.cards[unit.card_id].spell_damage
@@ -2865,10 +3556,425 @@ class DuelEngine:
         self, actor: int, kind: str, amount: int, targets: str, target: object, *, respect_elusive: bool = True,
         token: str = "", extra: int = 0, source_card: str = "", selected: Unit | DuelPlayer | None = None,
         summon_cards: tuple[str, ...] = (),
+        drawn_stat_bonus: tuple[int, int] = (0, 0),
     ) -> dict | None:
         player, enemy = self.players[actor], self.players[1 - actor]
         source = self.cards.get(source_card)
+        if source and source.is_spell and player.elise_spell_damage_next and kind not in {"elise_spellpower"}:
+            amount += player.elise_spell_damage_next
+            player.elise_spell_damage_next = 0
         nature_caster = player if source and source.is_spell and source.spell_school == "NATURE" else None
+        if kind == "elise_craft":
+            self._offer_elise_craft(actor)
+            return None
+        if kind == "elise_location":
+            effects = [step for step in (source.spell.steps if source and source.spell else ())]
+            effects.sort(key=lambda effect: effect.kind == "elise_discover")
+            for effect in effects:
+                self._resolve_effect(actor, effect, target)
+            return None
+        if kind == "elise_geyser":
+            return self._spell(actor, "enemy_board", amount, "", None)
+        if kind == "elise_armor":
+            player.armor += amount
+            return None
+        if kind == "elise_raptors":
+            key = "duel_elise_raptor"
+            self.cards.setdefault(key, DuelCard("Rapace", 1, "Ruée", 2, 1,
+                                                keywords=frozenset({"RUSH"})))
+            for _ in range(amount):
+                self._summon(player, key)
+            return None
+        if kind == "elise_discover":
+            pool = tuple(key for key in self.summon_pools.get(("random_spell", 0), ())
+                         if key in self.cards and self.cards[key].is_spell)
+            if pool:
+                offered = tuple(self.rng.sample(pool, min(3, len(pool))))
+                self.choice = DiscoverChoice(actor, (), offered_cards=offered, discount=amount)
+            return None
+        if kind == "elise_spellpower":
+            player.elise_spell_damage_next += amount
+            return None
+        if kind == "elise_attack":
+            for unit in player.board:
+                if unit.health > 0:
+                    unit.temporary_attack += amount
+                    unit.attack += amount
+            player.bonus_attack += amount
+            return None
+        if kind == "elise_copy":
+            original = self._target_unit(actor, "friendly_unit", target, respect_elusive=False)
+            key = self._variant(original.card_id, attack=amount, health=amount,
+                                printed_stats=(amount, amount), description=self.cards[original.card_id].description)
+            self._summon(player, key)
+            return None
+        if kind == "assemble":
+            self._offer_assemble(actor, amount, token)
+            return None
+        if kind == "draw_to_hand_size":
+            for _ in range(max(0, amount - len(player.hand))):
+                if player.resolve <= 0:
+                    break
+                self._draw(player)
+            return None
+        if kind == "summon_random_totem":
+            pool = tuple(key for key in TOTEMS if not any(unit.card_id == key for unit in player.board))
+            if pool:
+                self._summon(player, self.rng.choice(pool))
+            return None
+        if kind == "reverse_deck":
+            player.deck.reverse()
+            return None
+        if kind == "gain_empty_mana":
+            gained = min(amount, self.mana_cap - player.max_mana)
+            player.max_mana += gained
+            player.energy = min(self.mana_cap, player.energy + gained)
+            return None
+        if kind == "both_empty_mana":
+            for side in self.players:
+                side.max_mana = min(self.mana_cap, side.max_mana + amount)
+                side.energy = min(side.max_mana, side.energy + amount)
+            return None
+        if kind == "equalize_empty_mana":
+            gained = min(max(0, enemy.max_mana - player.max_mana), self.mana_cap - player.max_mana)
+            player.max_mana += gained
+            player.energy = min(player.max_mana, player.energy + gained)
+            return None
+        if kind == "temporary_mana":
+            player.energy = min(self.mana_cap, player.energy + amount)
+            return None
+        if kind == "random_damage_others":
+            characters = [(side, unit) for side in self.players for unit in side.board
+                          if unit.health > 0 and not unit.dormant_remaining]
+            heroes = [side for side in self.players if not side.hero_immune]
+            characters.extend((side, None) for side in heroes)
+            for _ in range(amount):
+                if not characters:
+                    break
+                side, unit = self.rng.choice(characters)
+                if unit is None:
+                    self._damage_hero(side, 1)
+                else:
+                    self._damage_unit(unit, 1)
+                    characters = [(owner, minion) for owner, minion in characters
+                                  if minion is None or minion.health > 0]
+            return None
+        if kind == "discover_classes":
+            classes = token.split()
+            candidates = tuple(key for key in self.summon_pools.get(("class_spell", 0), ())
+                               if self.cards[key].card_class in classes)
+            if candidates:
+                self.choice = DiscoverChoice(actor, (), offered_cards=tuple(self.rng.sample(
+                    candidates, min(3, len(candidates)))))
+            return None
+        if kind == "discover_tribe":
+            candidates = tuple(key for key in self.summon_pools.get(("random_demon", 0), ())
+                               if not self.cards[key].effect)
+            if candidates:
+                self.choice = DiscoverChoice(actor, (), offered_cards=tuple(self.rng.sample(
+                    candidates, min(3, len(candidates)))))
+            return None
+        if kind == "discover_school":
+            candidates = self.summon_pools.get(HOLY_SPELL_POOL, ())
+            if candidates:
+                self.choice = DiscoverChoice(actor, (), offered_cards=tuple(self.rng.sample(
+                    candidates, min(3, len(candidates)))))
+            return None
+        if kind == "generate_enemy_class_card":
+            candidates = tuple(key for key, card in self.cards.items()
+                               if card.collection_classes and any(
+                                   crest == enemy.crest for crest in card.collection_classes))
+            if candidates and len(player.hand) < self.hand_limit:
+                player.hand.append(self.rng.choice(candidates))
+            return None
+        if kind == "generate_deathrattle_minion":
+            pool = tuple(key for key in self.summon_pools.get(RANDOM_MINION_POOL, ())
+                         if self.cards[key].deathrattle and key != source_card)
+            if pool and len(player.hand) < self.hand_limit:
+                player.hand.append(self.rng.choice(pool))
+            return None
+        if kind == "generate_damage_spell_by_source_attack":
+            if len(player.hand) < self.hand_limit:
+                attack = self._unit_attack(actor, source_unit) if source_unit else 0
+                key = f"duel_generated_damage:{self.generated_copies + 1}"
+                self.cards[key] = DuelCard("Sort de dégâts", amount, f"Inflige {attack} dégâts.",
+                                           effect="catalog_spell", spell=Spell("damage", attack, "any_character"),
+                                           collection_classes=frozenset({"WARLOCK"}))
+                self.generated_copies += 1
+                player.hand.append(key)
+            return None
+        if kind == "draw_spell_damage_minion":
+            slots = [slot for slot, key in enumerate(player.deck)
+                     if not self.cards[key].effect and self.cards[key].spell_damage]
+            if slots and len(player.hand) < self.hand_limit:
+                drawn = self._receive_drawn(player, player.deck.pop(self.rng.choice(slots)))
+                if drawn is not None:
+                    self._replace_hand_card(player, drawn,
+                                            self._variant(player.hand[drawn], spell_damage=amount))
+            return None
+        if kind == "shuffle_enemy_tokens":
+            attack, health = divmod(extra, 100)
+            for _ in range(amount):
+                if len(enemy.deck) >= self.deck_limit:
+                    break
+                key = f"duel_enemy_token:{token}:{attack}:{health}"
+                self.cards.setdefault(key, DuelCard(token, 0, "", attack, health))
+                enemy.deck.insert(self.rng.randrange(len(enemy.deck) + 1), key)
+            return None
+        if kind == "remove_enemy_top_cards":
+            for _ in range(min(amount, len(enemy.deck))):
+                enemy.deck.pop()
+            return None
+        if kind == "buff_weapon_attack":
+            if player.durability:
+                player.weapon_attack += amount
+            return None
+        if kind == "compose_trial":
+            effects = (
+                ("Affrontement", "Chaque serviteur attaque un autre serviteur.", Spell("all_minions_fight", 1)),
+                ("Prise de contrôle", "Prenez le contrôle d’un serviteur adverse aléatoire.", Spell("steal_random_enemy_minion", 1)),
+                ("Contrebande", "Volez une carte de la main adverse.", Spell("steal_random_hand_card", 1)),
+                ("Pioche", "Piochez trois cartes.", Spell("draw", 3)),
+                ("Renfort", "Donnez +2/+2 à vos serviteurs en main et sur le plateau.", Spell("buff_hand_and_board", 2)),
+                ("Contrat", "Invoquez trois serviteurs aléatoires à 2 mana.", Spell("summon_filtered_cost", 2, extra=3)),
+                ("Réduction", "Vos serviteurs en main coûtent 2 mana de moins.", Spell("discount_hand_minions", 2)),
+                ("Soins", "Rendez 12 PV à votre héros.", Spell("restore", 12)),
+                ("Seigneur du Vide", "Invoquez un Seigneur du Vide.", Spell("summon", 1, token="duel_trial_voidlord")),
+            )
+            templates = (
+                ("Procès immédiat", "Résolution immédiate.", 7, 0),
+                ("Procès différé", "Résolution au début de votre prochain tour.", 4, 1),
+                ("Procès prolongé", "Résolution après quatre débuts de votre tour.", 0, 4),
+            )
+            keys = tuple(f"duel_trial_effect:{index}" for index in range(len(effects)))
+            spell_keys = tuple(f"duel_trial_spell:{index}" for index in range(len(templates)))
+            for key, (name, description, effect) in zip(keys, effects):
+                self.cards.setdefault(key, DuelCard(name, 0, description, spell=effect))
+            for key, (name, description, cost, delay) in zip(spell_keys, templates):
+                self.cards.setdefault(key, DuelCard(
+                    name, cost, description, effect="catalog_spell", spell=Spell("scheduled_sequence", delay),
+                    collection_classes=frozenset({"WARLOCK"}),
+                ))
+            taunt = frozenset({"TAUNT"})
+            demon = frozenset({"DEMON"})
+            self.cards.setdefault("duel_trial_voidwalker", DuelCard(
+                "Marcheur du Vide", 1, "Provocation", 1, 3, guard=True, keywords=taunt, minion_types=demon,
+            ))
+            self.cards.setdefault("duel_trial_voidlord", DuelCard(
+                "Seigneur du Vide", 9, "Provocation. Râle d’agonie : invoque trois Marcheurs du Vide.", 3, 9,
+                guard=True, keywords=taunt, minion_types=demon,
+                deathrattle=Spell("summon", 3, token="duel_trial_voidwalker"),
+            ))
+            self._offer_spell_composition(actor, SpellComposition(keys, spell_keys, amount))
+            return None
+        if kind == "all_minions_fight":
+            combatants = sorted(
+                ((seat, unit) for seat, side in enumerate(self.players) for unit in side.board),
+                key=lambda pair: pair[1].order,
+            )
+            for seat, unit in combatants:
+                allies = self.players[seat].board
+                source_slot = next((slot for slot, ally in enumerate(allies) if ally is unit), None)
+                if source_slot is None or unit.health <= 0 or unit.dormant_remaining or self._unit_attack(seat, unit) <= 0:
+                    continue
+                opponents = [
+                    (other_seat, slot) for other_seat, side in enumerate(self.players)
+                    for slot, other in enumerate(side.board)
+                    if other is not unit and other.health > 0 and not other.dormant_remaining
+                ]
+                if opponents:
+                    other_seat, slot = self.rng.choice(opponents)
+                    self._strike(seat, source_slot, slot, forced=True, friendly_target=other_seat == seat)
+                    self._resolve_deaths()
+                    if any(side.resolve <= 0 for side in self.players):
+                        break
+            return None
+        if kind == "steal_random_hand_card":
+            if enemy.hand and len(player.hand) < self.hand_limit:
+                player.hand.append(enemy.hand.pop(self.rng.randrange(len(enemy.hand))))
+            return None
+        if kind in {"buff_hand_and_board", "discount_hand_minions"}:
+            for slot, key in enumerate(player.hand):
+                card = self.cards[key]
+                if not card.effect:
+                    variant = (self._buff_card_stats(key, amount, amount) if kind == "buff_hand_and_board"
+                               else self._variant(key, cost=max(0, card.cost - amount)))
+                    self._replace_hand_card(player, slot, variant)
+            if kind == "buff_hand_and_board":
+                for unit in player.board:
+                    if unit.health > 0 and not unit.dormant_remaining:
+                        self._buff(unit, amount, amount)
+            return None
+        if kind == "discount_filtered_hand":
+            category, _, value = token.partition(":")
+            slots = [
+                slot for slot, key in enumerate(player.hand)
+                if ((category == "school" and self.cards[key].is_spell and self.cards[key].spell_school == value)
+                    or (category == "tribe" and self.cards[key].minion_types & {value, "ALL"}))
+            ]
+            if slots:
+                slot = self.rng.choice(slots)
+                key = player.hand[slot]
+                discount = max(0, self.cards[key].cost - amount)
+                self._replace_hand_card(player, slot, self._variant(key, cost=discount))
+            return None
+        if kind == "generate_filtered_cards":
+            pool = self.summon_pools.get((token, 0), ())
+            if pool:
+                for _ in range(min(amount, self.hand_limit - len(player.hand))):
+                    key = self.rng.choice(pool)
+                    if extra:
+                        key = self._variant(key, cost=max(0, self.cards[key].cost - extra))
+                    player.hand.append(key)
+            return None
+        if kind == "summon_filtered_cost":
+            pool = self.summon_pools.get(Spell(kind, amount, token=token).summon_pool, ())
+            if pool:
+                free = self.board_limit - len(player.board) - len(player.locations)
+                for _ in range(min(extra, free)):
+                    unit = self._summon(player, self.rng.choice(pool))
+                    if token == "grant_taunt":
+                        self._grant_bonus(unit, "TAUNT")
+            return None
+        if kind == "discard_own_random":
+            self._discard_random_cards((player,), amount)
+            return None
+        if kind == "draw_matching_cards":
+            tribe = token.removeprefix("tribe:") if token.startswith("tribe:") else ""
+            school = token.removeprefix("school:") if token.startswith("school:") else ""
+            for _ in range(amount):
+                slots = []
+                for slot, key in enumerate(player.deck):
+                    card = self.cards[key]
+                    if tribe:
+                        matched = not card.effect and bool(card.minion_types & {tribe, "ALL"})
+                    elif school:
+                        matched = card.is_spell and card.spell_school == school
+                    elif token.startswith("mechanic:"):
+                        matched = token.removeprefix("mechanic:") in card.keywords
+                    elif token == "weapon":
+                        matched = card.effect == "weapon"
+                    else:
+                        traits = card.keywords | ({"DEATHRATTLE"} if card.deathrattle else set())
+                        matched = not card.effect and traits.issuperset(summon_cards)
+                    if matched:
+                        slots.append(slot)
+                if not slots or player.resolve <= 0:
+                    break
+                drawn = self._receive_drawn(player, player.deck.pop(self.rng.choice(slots)))
+                if drawn is not None:
+                    key = player.hand[drawn]
+                    if drawn_stat_bonus != (0, 0):
+                        key = self._buff_card_stats(key, *drawn_stat_bonus)
+                    if extra:
+                        key = self._variant(key, cost=max(0, self.cards[key].cost - extra))
+                    if key != player.hand[drawn]:
+                        self._replace_hand_card(player, drawn, key)
+            return None
+        if kind == "aya_choose_coin":
+            descriptions = (
+                ("Pièce de jade", "Invoque un Golem de jade."),
+                ("Pièce des Dessoudeurs", "Inflige 2 dégâts à un serviteur adverse aléatoire."),
+                ("Pièce de la Kabale", "Vous obtenez une potion de Kazakus."),
+            )
+            for key, (name, description) in zip(AYA_COINS, descriptions):
+                self.cards.setdefault(key, DuelCard(
+                    name, 0, f"Donne 1 mana pour ce tour. {description}", effect="catalog_spell",
+                    spell=Spell("aya_coin", 1, token=key), collection_classes=frozenset({"ROGUE"}),
+                ))
+            self.choice = DiscoverChoice(actor, (), offered_cards=AYA_COINS, aya_coin_count=amount)
+            return None
+        if kind == "aya_coin":
+            player.energy = min(self.mana_cap, player.energy + amount)
+            if token == AYA_COINS[0]:
+                self._summon_jade(player)
+            elif token == AYA_COINS[1]:
+                self._spell(actor, "random_enemy_minion_damage", 2 + self._spell_damage(player), "", None)
+            elif len(player.hand) < self.hand_limit:
+                ingredients = sorted(self.rng.sample(range(len(KABAL_POTION_EFFECTS)), 2))
+                recipe = tuple(str(index) for index in ingredients)
+                key = "JAIL_504t3p:" + ":".join(recipe)
+                rules = " ".join(KABAL_POTION_EFFECTS[index][0] for index in ingredients)
+                target_kind = "any_character" if 0 in ingredients else ""
+                self.cards.setdefault(key, DuelCard(
+                    "Potion de Kazakus", 1, rules, effect="catalog_spell", art_id="JAIL_504t3p",
+                    spell=Spell("kabal_potion", 0, target_kind, summon_cards=recipe),
+                ))
+                player.hand.append(key)
+            return None
+        if kind == "kabal_potion":
+            self._validate_spell_target(actor, kind, targets, target, respect_elusive=respect_elusive)
+            for ingredient in summon_cards:
+                effect = KABAL_POTION_EFFECTS[int(ingredient)][1]
+                self._resolve_effect(actor, effect, target if effect.targets else None,
+                                     spell_damage=self._spell_damage(player), source_card=source_card)
+            return None
+        if kind == "potion_buff_health":
+            for unit in player.board:
+                if not unit.dormant_remaining:
+                    self._buff(unit, 0, amount)
+            return None
+        if kind == "potion_freeze":
+            pool = [unit for unit in enemy.board if unit.health > 0 and not unit.dormant_remaining]
+            if pool:
+                unit = self.rng.choice(pool)
+                self._freeze(unit, False, unit.ready)
+            return None
+        if kind == "potion_generate_demon":
+            pool = self.summon_pools.get(("random_demon", 0), ())
+            if pool and len(player.hand) < self.hand_limit:
+                player.hand.append(self.rng.choice(pool))
+            return None
+        if kind in {"potion_resurrect", "potion_summon_demon"}:
+            if len(player.board) + len(player.locations) < self.board_limit:
+                if kind == "potion_resurrect":
+                    if player.fallen_minion_keys:
+                        self._summon(player, self.rng.choice(player.fallen_minion_keys))
+                else:
+                    key = "duel_kabal_potion_demon"
+                    self.cards.setdefault(key, DuelCard("Démon", 2, "", 2, 2, minion_types=frozenset({"DEMON"})))
+                    self._summon(player, key)
+            return None
+        if kind == "shaladrassil":
+            keys = self._dream_cards(corrupted=bool(amount))
+            self.rng.shuffle(keys)
+            player.hand.extend(keys[:self.hand_limit - len(player.hand)])
+            return None
+        if kind == "dream_awakening":
+            for side in self.players:
+                for unit in side.board:
+                    if unit.dormant_remaining or unit.health <= 0:
+                        continue
+                    if "ysera" in self.cards[unit.card_id].name.casefold():
+                        if extra:
+                            unit.health = 0
+                    elif not extra or side is enemy:
+                        self._damage_unit(unit, amount, nature_caster=nature_caster)
+                if not extra or side is enemy:
+                    self._damage_hero(side, amount)
+            return None
+        if kind in {"dream_return_minion", "nightmare_buff"}:
+            unit = self._target_unit(actor, targets, target, respect_elusive=respect_elusive)
+            if kind == "nightmare_buff":
+                self._buff(unit, amount, amount)
+                if extra:
+                    unit.immune_on_turn = self.turn
+                else:
+                    unit.nightmare_destroy_for.add(actor)
+            else:
+                controller = player if isinstance(target, str) else enemy
+                owner = self.players[unit.return_control_to] if unit.return_control_to is not None else controller
+                if not extra and len(owner.hand) >= self.hand_limit:
+                    unit.health = 0
+                    return None
+                controller.board.remove(unit)
+                key = self.cards[unit.card_id].art_id
+                key = key if key in self.cards else unit.card_id
+                if extra:
+                    owner.deck.insert(self.rng.randrange(len(owner.deck) + 1), key)
+                else:
+                    owner.hand.append(key)
+            return None
         if kind == "harsh_sentence":
             enemy.pending_minion_tax += amount
             key = "CAP_400t2t"
@@ -3485,7 +4591,8 @@ class DuelEngine:
                 self.choice = DiscoverChoice(actor, (), offered_cards=options)
             player.next_outcast_discount += amount
             return None
-        if kind in {"informant_discover", "discover_spell_to_top", "qonzu_discover", "madness_discover"}:
+        if kind in {"informant_discover", "discover_spell_to_top", "qonzu_discover", "madness_discover",
+                    "skeleton_key", "archaedas_discover"}:
             crest = token or player.crest
             pool = [key for key in self.summon_pools.get(CLASS_SPELL_POOL, ())
                     if crest in self.cards[key].collection_classes
@@ -3494,9 +4601,18 @@ class DuelEngine:
                 options = tuple(self.rng.sample(pool, min(3, len(pool))))
                 if kind == "madness_discover":
                     options = tuple(self._variant(key, free_on_turn=self.turn) for key in options)
+                refreshable = kind == "skeleton_key"
+                if refreshable:
+                    key = "duel_skeleton_key_refresh"
+                    self.cards.setdefault(key, DuelCard(
+                        "Actualiser", 0, "20 % de chances de subir 5 dégâts.", effect="catalog_spell",
+                    ))
+                    options += (key,)
                 top = kind == "discover_spell_to_top"
                 self.choice = DiscoverChoice(actor, (), offered_cards=options, put_on_top=top,
-                                             discount=amount if top else 0, qonzu_discovery=kind == "qonzu_discover")
+                                             discount=amount if top else 0, qonzu_discovery=kind == "qonzu_discover",
+                                             archaedas_discovery=kind == "archaedas_discover",
+                                             refreshable_spells=refreshable)
             return None
         if kind == "discover_sands_spell":
             pool = [key for key in self.summon_pools.get(CLASS_SPELL_POOL, ())
@@ -3553,6 +4669,9 @@ class DuelEngine:
         if targets:
             if selected is None:
                 selected = self._validate_spell_target(actor, kind, targets, target, respect_elusive=respect_elusive)
+            if kind == "trigger_friendly_deathrattle":
+                self._trigger_deathrattle(actor, selected)
+                return None
             if kind == "set_hero_health":
                 selected.resolve = min(amount, selected.max_health)
                 return None
@@ -3681,6 +4800,13 @@ class DuelEngine:
                     self._heal_hero(recipient, amount)
                 return None
             unit = selected
+            if kind == "return_own_minion":
+                slot = next((index for index, ally in enumerate(player.board) if ally is unit), None)
+                if slot is not None and len(player.hand) < self.hand_limit:
+                    returned = player.board.pop(slot)
+                    player.hand.append(returned.linked_hand_card or returned.card_id)
+                    self._wake_minions_on_full_board(player)
+                return None
             if kind == "heal":
                 self._heal_unit(unit, amount)
             elif kind == "sinful_brand":
@@ -3727,10 +4853,18 @@ class DuelEngine:
             elif kind == "destroy_heal_hero":
                 unit.health = 0
                 self._heal_hero(player, amount)
+            elif kind == "destroy_heal_hero_target_health":
+                health = max(0, unit.health)
+                unit.health = 0
+                self._heal_hero(player, health)
             elif kind == "destroy" or (kind == "damage_or_destroy_if_armor" and player.last_armor_gain == self.turn):
                 unit.health = 0
             elif kind == "set_stats":
                 unit.attack = unit.health = unit.max_health = amount
+            elif kind == "swap_stats":
+                previous_attack, previous_health = unit.attack, unit.health
+                unit.attack = previous_health
+                unit.max_health = unit.health = previous_attack
             elif kind == "buff_attack":
                 unit.attack += amount
             elif kind == "temporary_attack":
@@ -3745,6 +4879,10 @@ class DuelEngine:
                     unit.health = min(unit.health, unit.max_health)
             elif kind == "buff_unit":
                 self._buff(unit, amount, extra)
+                if token:
+                    self._grant_bonus(unit, token)
+            elif kind == "copy_target_minion":
+                self._summon_unit_copy(player, unit)
             elif kind == "buff_health_draw":
                 self._buff(unit, 0, amount)
                 self._draw(player)
@@ -3756,6 +4894,10 @@ class DuelEngine:
             elif kind == "buff_and_grant_reborn":
                 self._buff(unit, amount, extra, taunt=True)
                 unit.reborn = True
+            elif kind == "damage_then_buff":
+                self._damage_unit(unit, amount, nature_caster=nature_caster)
+                if unit.health > 0:
+                    unit.attack += extra
             elif kind == "grant_or_copy_reborn":
                 if not unit.reborn:
                     unit.reborn = True
@@ -3856,6 +4998,12 @@ class DuelEngine:
             player.cthun_rituals.append(amount)
         elif kind == "next_card_discount":
             player.next_card_discount += amount
+        elif kind == "next_card_type_discount":
+            card_type, _, mode = token.partition(":")
+            previous = player.next_card_type_discounts.get(card_type)
+            if previous and previous[0] == mode == "reduce":
+                amount += previous[1]
+            player.next_card_type_discounts[card_type] = (mode, amount)
         elif kind == "yshaarj_spawn":
             if len(player.board) + len(player.locations) < self.board_limit:
                 key = self.rng.choice(self.summon_pools[("min_cost", amount)])
@@ -3889,7 +5037,8 @@ class DuelEngine:
                 unit.health = 0
             self._discard_random_cards((player,), extra)
         elif kind == "random_enemy_minion_damage":
-            self._hit_random_enemy_minion(actor, amount)
+            for _ in range(max(1, extra)):
+                self._hit_random_enemy_minion(actor, amount)
         elif kind == "void_soul":
             cost = min(10, amount + player.void_soul_upgrades)
             group = Spell(kind, amount).summon_pool
@@ -4049,15 +5198,30 @@ class DuelEngine:
                         jar, deathrattle=Spell("summon", 1, token=original),
                         description=f"Râle d’agonie. Libère {minion.name}.",
                     )
-        elif kind in {"buff_hand_and_deck_minions", "buff_minion_hand_attack"}:
+        elif kind == "buff_random_hand_minion":
+            slots = [slot for slot, key in enumerate(player.hand) if not self.cards[key].effect]
+            if slots:
+                slot = self.rng.choice(slots)
+                key = player.hand[slot]
+                card = self.cards[key]
+                buffed = self._variant(
+                    key, attack=card.attack + amount, health=card.health + extra,
+                    printed_stats=card.printed_stats or (card.attack, card.health),
+                )
+                player.hand[slot] = buffed
+                for unit in player.board:
+                    if unit.linked_hand_card == key:
+                        unit.linked_hand_card = buffed
+        elif kind in {"buff_hand_and_deck_minions", "buff_minion_hand_attack", "buff_minion_hand"}:
             zones = (player.hand, player.deck) if kind == "buff_hand_and_deck_minions" else (player.hand,)
+            health_bonus = amount if kind == "buff_hand_and_deck_minions" else extra
             for zone in zones:
                 for slot, key in enumerate(zone):
                     card = self.cards[key]
                     if not card.effect:
                         buffed = self._variant(
                             key, attack=card.attack + amount,
-                            health=card.health + (amount if kind == "buff_hand_and_deck_minions" else 0),
+                            health=card.health + health_bonus,
                             printed_stats=card.printed_stats or (card.attack, card.health),
                         )
                         zone[slot] = buffed
@@ -4185,11 +5349,11 @@ class DuelEngine:
             if kind == "split_lifesteal_summon" and len(player.board) + len(player.locations) < self.board_limit:
                 self._summon(player, self.rng.choice(pool))
         elif kind == "schedule_split_damage":
-            player.next_turn_effects.append((source_card, Spell("split_enemy_damage", amount)))
+            player.next_turn_effects.append(ScheduledEffect(source_card, Spell("split_enemy_damage", amount)))
         elif kind == "schedule_sea_naga":
-            player.next_turn_effects.append((source_card, Spell("summon", 1, token="duel_sea_naga")))
+            player.next_turn_effects.append(ScheduledEffect(source_card, Spell("summon", 1, token="duel_sea_naga")))
         elif kind == "schedule_summons":
-            player.next_turn_effects.append((source_card, Spell("summon", amount, token=token)))
+            player.next_turn_effects.append(ScheduledEffect(source_card, Spell("summon", amount, token=token)))
         elif kind == "overflowing_horn":
             free_slots = self.board_limit - len(player.board) - len(player.locations)
             for _ in range(min(amount, free_slots)):
@@ -4250,6 +5414,11 @@ class DuelEngine:
             gained = min(amount, self.mana_cap - player.max_mana)
             player.max_mana += gained
             player.energy = min(self.mana_cap, player.energy + gained)
+        elif kind == "set_both_mana":
+            for side in self.players:
+                side.max_mana = min(self.mana_cap, amount)
+                side.energy = min(side.energy, side.max_mana)
+                side.overload_locked = min(side.overload_locked, side.max_mana)
         elif kind in {"hero_attack", "hero_attack_draw"}:
             player.bonus_attack += amount
             if kind == "hero_attack_draw":
@@ -4287,6 +5456,8 @@ class DuelEngine:
         elif kind in {"summon", "summon_on_enemy_turn"}:
             if kind == "summon_on_enemy_turn" and self.active == actor:
                 return None
+            if token == "duel_defias_bandit":
+                self.cards.setdefault(token, DuelCard("Bandit défias", 1, "", 2, 1))
             for _ in range(min(amount, self.board_limit - len(player.board) - len(player.locations))):
                 self._summon(player, token)
         elif kind == "fill_whelps":
@@ -4420,14 +5591,15 @@ class DuelEngine:
                 if targets and unit.health > 0 and self._unit_attack(actor, unit) > 0:
                     slot = next(slot for slot, ally in enumerate(player.board) if ally is unit)
                     return self._strike(actor, slot, self.rng.choice(targets), forced=True)
-        elif kind in {"summon_taunt_from_deck", "summon_minion_from_deck_copy"}:
+        elif kind in {"summon_taunt_from_deck", "summon_minion_from_deck_copy", "summon_from_deck"}:
             if len(player.board) + len(player.locations) < self.board_limit:
                 taunt = kind == "summon_taunt_from_deck"
                 slots = [slot for slot, key in enumerate(player.deck) if not self.cards[key].effect
-                         and (not taunt or self.cards[key].guard)]
+                         and (not taunt or self.cards[key].guard)
+                         and (kind != "summon_from_deck" or self.cards[key].cost <= amount)]
                 if slots:
                     slot = self.rng.choice(slots)
-                    if taunt:
+                    if kind != "summon_minion_from_deck_copy":
                         key = player.deck.pop(slot)
                     else:
                         original = player.deck[slot]
@@ -4799,10 +5971,14 @@ class DuelEngine:
                 raise ValueError("Cette carte s’utilise sans cible.")
             return None
         if target == HERO_TARGET and targets in {"any_character", "enemy_character", "any_hero"}:
+            if respect_elusive and self._hero_is_elusive(self.players[1 - actor]):
+                raise ValueError("Le héros adverse est insaisissable.")
             if self.players[1 - actor].hero_immune:
                 raise ValueError("Le héros adverse est insensible.")
             return self.players[1 - actor]
         if target == OWN_HERO_TARGET and targets in {"any_character", "any_hero"}:
+            if respect_elusive and self._hero_is_elusive(self.players[actor]):
+                raise ValueError("Ton héros est insaisissable.")
             return self.players[actor]
         if targets == "any_hero":
             raise ValueError("Choisis un héros.")
@@ -4822,8 +5998,8 @@ class DuelEngine:
         board = self.players[actor if friendly else 1 - actor].board
         index = self._index(int(target[4:]) if friendly else target, len(board), "Choisis une cible valide.")
         unit = board[index]
-        if targets == "friendly_undead" and not self.cards[unit.card_id].minion_types & {"UNDEAD", "ALL"}:
-            raise ValueError("Choisis un Mort-vivant allié.")
+        if (tribe := TARGET_TRIBES.get(targets)) and not self.cards[unit.card_id].minion_types & {tribe, "ALL"}:
+            raise ValueError("Choisis un serviteur allié du type indiqué.")
         if targets == "friendly_deathrattle" and not self._has_deathrattle(unit):
             raise ValueError("Choisis un serviteur allié avec Râle d’agonie.")
         if not self._targetable(unit, friendly, respect_elusive):
@@ -4840,7 +6016,55 @@ class DuelEngine:
         if unit.silenced:
             return frozenset()
         keywords = (self.cards[unit.card_id].keywords - unit.stolen_keywords) | unit.granted_keywords
-        return keywords | {"IMMUNE"} if unit.immune_for_turn else keywords
+        return keywords | {"IMMUNE"} if unit.immune_for_turn or unit.immune_on_turn == self.turn else keywords
+
+    def _corrupt_shaladrassil(self, player: DuelPlayer, slots: tuple[int, ...]) -> dict[int, str]:
+        previous = {}
+        for slot in slots:
+            key = player.hand[slot]
+            card = self.cards[key]
+            previous[slot] = key
+            self._replace_hand_card(player, slot, self._variant(
+                key, spell=replace(card.spell, amount=1), description="Vous obtenez les 5 cartes de Rêve corrompues.",
+            ))
+        return previous
+
+    def _dream_cards(self, *, corrupted: bool) -> list[str]:
+        if corrupted:
+            cards = {
+                "EDR_846t1": DuelCard("Cauchemar corrompu", 0, "Donne +5/+5 et Insensible pendant ce tour.",
+                                     effect="catalog_spell", spell=Spell("nightmare_buff", 5, "any_unit", extra=1),
+                                     spell_school="SHADOW"),
+                "EDR_846t2": DuelCard("Rêve corrompu", 0, "Mélange un serviteur dans le deck de son propriétaire.",
+                                     effect="catalog_spell", spell=Spell("dream_return_minion", 0, "any_unit", extra=1),
+                                     spell_school="SHADOW"),
+                "EDR_846t3": DuelCard("Sœur rieuse corrompue", 2, "Insaisissable. Votre héros est Insaisissable.",
+                                     6, 10, keywords=frozenset({"ELUSIVE"}), grants_hero_elusive=True),
+                "EDR_846t4": DuelCard("Réveil corrompu", 2, "Détruit Ysera. Inflige 5 dégâts aux adversaires.",
+                                     effect="catalog_spell", spell=Spell("dream_awakening", 5, extra=1),
+                                     spell_school="SHADOW"),
+                "EDR_846t5": DuelCard("Drake corrompu", 4, "", 14, 12, minion_types=frozenset({"DRAGON"})),
+            }
+        else:
+            cards = {
+                "DREAM_01": DuelCard("Sœur rieuse", 2, "Insaisissable", 3, 5, keywords=frozenset({"ELUSIVE"})),
+                "DREAM_02": DuelCard("Ysera s’éveille", 2, "Inflige 5 dégâts à tous les personnages sauf Ysera.",
+                                     effect="catalog_spell", spell=Spell("dream_awakening", 5), spell_school="NATURE"),
+                "DREAM_03": DuelCard("Drake émeraude", 4, "", 7, 6, minion_types=frozenset({"DRAGON"})),
+                "DREAM_04": DuelCard("Rêve", 0, "Renvoie un serviteur dans la main de son propriétaire.",
+                                     effect="catalog_spell", spell=Spell("dream_return_minion", 0, "any_unit"),
+                                     spell_school="NATURE"),
+                "DREAM_05": DuelCard("Cauchemar", 0, "Donne +5/+5. Détruit le serviteur au début de votre prochain tour.",
+                                     effect="catalog_spell", spell=Spell("nightmare_buff", 5, "any_unit"),
+                                     spell_school="SHADOW"),
+            }
+        for key, card in cards.items():
+            self.cards.setdefault(key, card)
+        return list(cards)
+
+    def _hero_is_elusive(self, player: DuelPlayer) -> bool:
+        return any(unit.health > 0 and not unit.silenced and not unit.dormant_remaining
+                   and self.cards[unit.card_id].grants_hero_elusive for unit in player.board)
 
     def _polymorph(self, unit: Unit, key: str) -> Unit:
         if key == "AT_005t":
@@ -4916,6 +6140,8 @@ class DuelEngine:
         target.granted_keywords -= effects
         unit.granted_keywords |= effects
         if "DIVINE_SHIELD" in effects:
+            if target.shield:
+                self._on_divine_shield_lost(target)
             target.shield, unit.shield = False, True
         if "REBORN" in effects:
             target.reborn, unit.reborn = False, True
@@ -4932,6 +6158,7 @@ class DuelEngine:
         if amount > 0:
             player.armor += amount
             player.last_armor_gain = self.turn
+            self._grow_for(player, "gain_armor")
             actor = 0 if self.players[0] is player else 1
             for unit in tuple(player.board):
                 if (unit.health > 0 and not unit.dormant_remaining and not unit.silenced
@@ -4963,6 +6190,8 @@ class DuelEngine:
         card = self.cards[unit.card_id]
         damage = max(0, self._max_health(unit) - unit.health)
         attack, health = card.printed_stats or (card.attack, card.health)
+        if unit.shield:
+            self._on_divine_shield_lost(unit)
         unit.health = max(0, health - damage)
         unit.attack, unit.max_health = attack, health
         unit.silenced = True
@@ -4971,6 +6200,8 @@ class DuelEngine:
         unit.shield = unit.stealth = unit.reborn = unit.granted_taunt = False
         unit.temporary_attack = 0
         unit.immune_for_turn = False
+        unit.immune_on_turn = -1
+        unit.nightmare_destroy_for = set()
         unit.frozen_until = 0
         unit.ready = not unit.summoned and unit.attacks == 0
 
@@ -4998,8 +6229,11 @@ class DuelEngine:
             attack += sum(self.cards[ally.card_id].adjacent_attack_bonus for ally in neighbors
                           if ally.health > 0 and not ally.silenced and not ally.dormant_remaining)
         if unit.silenced:
-            return attack
-        return (attack
+            return max(0, attack)
+        attack += sum(self.cards[ally.card_id].other_minions_attack_aura for ally in board
+                      if ally is not unit and ally.health > 0 and not ally.silenced
+                      and not ally.dormant_remaining)
+        return max(0, attack
                 + (card.wounded_attack_bonus if unit.health < self._max_health(unit) else 0)
                 + (card.enemy_turn_attack_bonus if owner != self.active else 0)
                 + (card.equipped_attack_bonus if self.players[owner].durability else 0))
@@ -5010,6 +6244,9 @@ class DuelEngine:
         if unit.silenced:
             return
         card = self.cards[unit.card_id]
+        if card.attacks_again_on_kill and defender.health <= 0 and unit.health > 0:
+            unit.attacks = max(0, unit.attacks - 1)
+            unit.ready = not unit.frozen_until
         if card.splashes_after_attack and defending_board is self.players[1 - actor].board:
             for other in defending_board:
                 if other is not defender:
@@ -5032,6 +6269,8 @@ class DuelEngine:
         copy.omen_damage_bonus = unit.omen_damage_bonus
         copy.ursoc_kills = unit.ursoc_kills
         copy.augur_marked_cards = unit.augur_marked_cards
+        copy.nightmare_destroy_for = unit.nightmare_destroy_for.copy()
+        copy.immune_on_turn = unit.immune_on_turn
         copy.shield, copy.reborn, copy.stealth = unit.shield, unit.reborn, unit.stealth
         copy.granted_taunt, copy.silenced = unit.granted_taunt, unit.silenced
         copy.granted_deathrattles = unit.granted_deathrattles
@@ -5066,6 +6305,7 @@ class DuelEngine:
             return 0
         if unit.shield and amount > 0:
             unit.shield = False
+            self._on_divine_shield_lost(unit)
             return 0
         if amount > 0 and not unit.silenced:
             amount += self.cards[unit.card_id].extra_damage_taken
@@ -5075,14 +6315,36 @@ class DuelEngine:
                 if not any(ally is unit for ally in player.board):
                     continue
                 if not unit.silenced and self.cards[unit.card_id].destroys_random_enemy_on_damage:
-                    self.pending_damage_destruction.append((seat, None))
+                    self.pending_damage_effects.append((seat, None, None))
+                if not unit.silenced:
+                    self.pending_damage_effects.extend(
+                        (seat, unit,
+                         Spell(effect.kind, amount, effect.targets, effect.extra, effect.token)
+                         if effect.kind == "reflect_damage_to_hero" else effect)
+                        for event, effect in self.cards[unit.card_id].board_triggers if event == "take_damage"
+                    )
                 if any(rival.health > 0 and not rival.silenced and not rival.dormant_remaining
                        and self.cards[rival.card_id].destroys_damaged_enemies for rival in self.players[1 - seat].board):
-                    self.pending_damage_destruction.append((1 - seat, unit))
+                    self.pending_damage_effects.append((1 - seat, unit, None))
                 break
+            for seat, player in enumerate(self.players):
+                for watcher in tuple(player.board):
+                    if watcher.health <= 0 or watcher.silenced or watcher.dormant_remaining:
+                        continue
+                    for event, effect in self.cards[watcher.card_id].board_triggers:
+                        if event == "any_minion_damaged":
+                            self.pending_damage_effects.append((seat, watcher, effect))
             for seat, damage in unit.sinful_brands:
                 self._damage_hero(self.players[seat], damage)
         return amount
+
+    def _on_divine_shield_lost(self, unit: Unit) -> None:
+        for owner in self.players:
+            if not any(ally is unit for ally in owner.board):
+                continue
+            for watcher in tuple(owner.board):
+                self._run_board_triggers(owner, watcher, "friendly_shield_lost", unit)
+            return
 
     @staticmethod
     def _damage_hero(player: DuelPlayer, amount: int) -> int:
@@ -5208,6 +6470,8 @@ class DuelEngine:
         if unit_index == HERO_TARGET:
             index, unit = HERO_TARGET, None
             keywords = frozenset({"LIFESTEAL"}) if player.hero_lifesteal else frozenset()
+            if player.weapon_card:
+                keywords |= self.cards[player.weapon_card].keywords
             attack, name = self._hero_attack(actor), player.name
             if player.hero_attacks >= self._hero_attack_limit(player) or player.frozen_until or not attack:
                 raise ValueError("Ton héros ne peut pas attaquer.")
@@ -5305,13 +6569,17 @@ class DuelEngine:
         if "LIFESTEAL" in keywords:
             self._heal_hero(player, dealt)
         if unit is None and player.durability:
-            weapon = self.cards[player.weapon_card] if player.weapon_card else None
+            weapon_key = player.weapon_card
+            weapon = self.cards[weapon_key] if weapon_key else None
             if weapon and weapon.after_hero_attack:
                 self._resolve_effect(actor, weapon.after_hero_attack)
-            player.durability -= 1
-            if not player.durability:
-                self._break_weapon(actor)
+            if player.weapon_card == weapon_key and player.durability:
+                player.durability -= 1
+                if not player.durability:
+                    self._break_weapon(actor)
         self.history.append(f"{name} attaque {target_name}.")
+        if unit is not None:
+            self._run_board_triggers(player, unit, "self_attack")
         if unit is None:
             self._grow_for(player, "hero_attack")
             for follower in sorted(allies, key=lambda minion: minion.order):
@@ -5360,6 +6628,7 @@ class DuelEngine:
             "adapting": bool(self.choice and self.choice.actor == viewer and self.choice.adapting),
             "holmes_investigating": bool(self.choice and self.choice.actor == viewer and self.choice.holmes_reward),
             "augur_choosing": bool(self.choice and self.choice.actor == viewer and self.choice.augur_enemy_slots),
+            "refreshable_spells": bool(self.choice and self.choice.actor == viewer and self.choice.refreshable_spells),
             "choice_targets": [CTHUN_ABILITIES[slot][1].targets for slot in self.choice.cthun_options]
             if self.choice and self.choice.actor == viewer else [],
             "history": self.history[-15:],
@@ -5376,7 +6645,7 @@ class DuelEngine:
                     "max_mana": player.max_mana,
                     "max_health": player.max_health,
                     "minions_only": player.minions_only,
-                    "start_effects": [self.cards[key].name for key, _ in player.next_turn_effects]
+                    "start_effects": [self.cards[entry.source_card].name for entry in player.next_turn_effects]
                     + [f"Rituel de C’Thun · {turns} tour(s)" for turns in player.cthun_rituals],
                     "auras": {"Résistance": [turns for _, turns in self.players[1 - index].spell_taxes],
                               "Accélération": [max(1, (expiry - self.turn + 1) // 2)
@@ -5391,6 +6660,7 @@ class DuelEngine:
                     "relic_upgrades": player.relic_upgrades,
                     "fallen_demon_count": len(player.fallen_demons),
                     "hero_immune": player.hero_immune,
+                    "hero_elusive": self._hero_is_elusive(player),
                     "show_corpses": player.crest == "DEATHKNIGHT" or (
                         index == viewer and any(
                             self.cards[key].pays_corpses or any(option.corpse_cost for option in self.cards[key].options)
