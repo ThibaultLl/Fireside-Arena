@@ -2,39 +2,65 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, QTimer, Qt, Signal, QVariantAnimation
-from PySide6.QtGui import QColor, QCursor, QFont, QPainter, QPen, QPixmap
+from pathlib import Path
+
+from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, QTimer, Qt, Signal, QVariantAnimation, QUrl
+from PySide6.QtGui import (
+    QColor, QCursor, QFont, QPainter, QPainterPath, QPen, QPixmap, QShortcut, QPolygonF, QRadialGradient,
+)
+from PySide6.QtMultimedia import QSoundEffect
 from PySide6.QtWidgets import (
-    QDialog, QGraphicsItem, QGraphicsScene, QHBoxLayout, QLabel,
-    QListWidget, QMenu, QProgressBar, QPushButton, QVBoxLayout, QWidget,
+    QDialog, QFrame, QGraphicsItem, QGraphicsItemGroup, QGraphicsScene, QHBoxLayout, QLabel,
+    QListWidget, QMenu, QPushButton, QVBoxLayout, QWidget,
 )
 
 from hearthforge.core.card_effects import CARDS, CLASS_POWERS, POWERS
 from hearthforge.core.catalog_duel import TARGET_TRIBES
+from hearthforge.core.database import art_file
 from hearthforge.core.engine import BOARD_CAPACITY, DRAW, HERO_TARGET, OWN_HERO_TARGET, TURN_ENERGY, attack_targets
-from hearthforge.ui.widgets.battle_view import DRAG_SOURCE, TRADE_SOURCE, TRADE_TARGET, BattleView, DropZone
+from hearthforge.ui.widgets.card_widget import trim_card_art
+from hearthforge.ui.widgets.battle_view import (
+    DRAG_SOURCE, PREVIEW_ART, TRADE_SOURCE, TRADE_TARGET, BattleView, DropZone,
+)
 from hearthforge.ui.widgets.combat_effects import CombatEffects, Sprite
 from hearthforge.ui.widgets.duel_pieces import (
     GOLD, MUTED, HandCard, PowerToken, UnitToken, card_back, disc, lettering, panel, portrait,
 )
 
-from hearthforge.ui.widgets.table_backdrop import CENTER, HEIGHT, LOWER_FIELD, WIDTH, make_backdrop
+from hearthforge.ui.widgets.table_backdrop import (
+    CENTER, HEIGHT, LOWER_FIELD, STANDARD_HEIGHT, STANDARD_WIDTH, WIDTH, make_standard_backdrop,
+)
 
 OWN_BOARD = LOWER_FIELD
 ENEMY_BOARD = LOWER_FIELD.translated(0, -161)
-ENEMY_Y, PLAYER_Y = 60, 512
-ENEMY_HERO = QRectF(CENTER - 75, ENEMY_Y - 2, 150, 100)
-OWN_HERO = QRectF(CENTER - 75, PLAYER_Y - 2, 150, 100)
+ENEMY_Y, PLAYER_Y = 78, 512
+HERO_PORTRAIT = QRectF(CENTER - 55, 0, 106, 125)
+ENEMY_HERO = HERO_PORTRAIT.translated(0, ENEMY_Y)
+OWN_HERO = HERO_PORTRAIT.translated(0, PLAYER_Y)
 OWN_DECK = QRectF(1007, 414, 51, 65)
 TURN_SECONDS = 75
+FUSE_SECONDS = 15
+BOARD_SCALE = STANDARD_HEIGHT / HEIGHT
+BOARD_OFFSET_X = (STANDARD_WIDTH - WIDTH * BOARD_SCALE) / 2
+
+
+def _scene_rect(rect: QRectF) -> QRectF:
+    return QRectF(
+        BOARD_OFFSET_X + rect.x() * BOARD_SCALE, rect.y() * BOARD_SCALE,
+        rect.width() * BOARD_SCALE, rect.height() * BOARD_SCALE,
+    )
+
+
+def _scene_point(point: QPointF) -> QPointF:
+    return QPointF(BOARD_OFFSET_X + point.x() * BOARD_SCALE, point.y() * BOARD_SCALE)
 
 
 class BoardSurface(QGraphicsItem):
     def __init__(self) -> None:
         super().__init__()
         self.state: dict | None = None
-        self.backdrop = make_backdrop()
         self.hero_in_motion: bool | None = None
+        self.fuse_progress = 0.0
 
     def boundingRect(self) -> QRectF:
         return QRectF(0, 0, WIDTH, HEIGHT)
@@ -42,7 +68,6 @@ class BoardSurface(QGraphicsItem):
     def paint(self, painter, option, widget=None) -> None:
         painter.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
         painter.setClipRect(self.boundingRect())
-        painter.drawPixmap(0, 0, self.backdrop)
         if self.state is None:
             return
 
@@ -51,41 +76,60 @@ class BoardSurface(QGraphicsItem):
         self._opponent_hand(painter, remote["hand_count"])
         self._player(painter, remote, ENEMY_Y, opponent=True)
         self._player(painter, own, PLAYER_Y, opponent=False)
-        if not remote["board"]:
-            lettering(painter, QRectF(CENTER - 100, 229, 200, 38), "Plateau adverse", 14, "#654b3e")
-        if not own["board"]:
-            lettering(painter, QRectF(CENTER - 100, 426, 200, 38), "Ton plateau", 14, "#654b3e")
         lettering(painter, QRectF(967, 296, 120, 24), f"Tour {self.state['turn']}", 15, MUTED)
         if not own["hand"]:
             lettering(painter, QRectF(CENTER - 120, 671, 240, 33), "Main vide", 16, MUTED)
+        if self.fuse_progress > 0:
+            self._draw_fuse(painter)
+
+    def _draw_fuse(self, painter: QPainter) -> None:
+        left, right, y = 177.0, 927.0, 343.0
+        flame_x = left + (right - left) * min(1.0, max(0.0, self.fuse_progress))
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QColor("#3a2925"), 5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawLine(QPointF(left, y), QPointF(right, y))
+        painter.setPen(QPen(QColor("#c49a68"), 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawLine(QPointF(left, y - 2), QPointF(right, y - 2))
+        painter.setPen(QPen(QColor("#292428"), 4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawLine(QPointF(left, y), QPointF(max(left, flame_x - 8), y))
+        glow = QRadialGradient(QPointF(flame_x, y), 19)
+        glow.setColorAt(0, QColor(255, 239, 167, 225))
+        glow.setColorAt(.28, QColor(255, 149, 43, 175))
+        glow.setColorAt(1, QColor(255, 77, 20, 0))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(glow)
+        painter.drawEllipse(QRectF(flame_x - 19, y - 19, 38, 38))
+        painter.setBrush(QColor("#ffb43e"))
+        painter.drawEllipse(QRectF(flame_x - 4, y - 4, 8, 8))
+        painter.setBrush(QColor("#fff1c1"))
+        painter.drawEllipse(QRectF(flame_x - 1.5, y - 2.5, 3, 5))
+        painter.restore()
 
     @staticmethod
     def _opponent_hand(painter: QPainter, count: int) -> None:
         for index in range(count):
             offset = index - (count - 1) / 2
             painter.save()
-            painter.translate(CENTER + offset * 40, -20 + abs(offset) * 4)
-            painter.rotate(-offset * 6)
+            painter.translate(CENTER + offset * 30, -20 + abs(offset) * 3)
+            painter.rotate(-offset * 4.5)
             card_back(painter, QRectF(-31, -13, 62, 86))
             painter.restore()
         lettering(painter, QRectF(CENTER + 153, 10, 95, 22), f"{count} en main", 13, MUTED)
 
     def _player(self, painter: QPainter, player: dict, y: int, *, opponent: bool) -> None:
         border = "#bc6771" if opponent else GOLD
-        panel(painter, QRectF(CENTER - 78, y + 26, 248, 53), QColor("#3c303d"), "#bc8a59", 18, 3)
-        panel(painter, QRectF(CENTER - 68, y + 32, 229, 41), QColor("#2c273b"), "#6d5261", 15)
-        panel(painter, QRectF(CENTER - 55, y - 7, 110, 97), QColor("#302837"), "#d3a469", 18, 3)
         if self.hero_in_motion is not opponent:
-            portrait(painter, QRectF(CENTER - 44, y, 88, 85), player.get("hero_card") or player["crest"],
-                     border, oval=True, width=3)
-        panel(painter, QRectF(CENTER - 75, y + 71, 150, 25), QColor("#122029"), border, 9)
-        lettering(painter, QRectF(CENTER - 70, y + 71, 140, 25), player["name"], 14, serif=True)
-        disc(painter, CENTER + 48, y + 63, str(player["resolve"]), "#812f42", "#ec9a9d", 34)
+            portrait(painter, HERO_PORTRAIT.translated(0, y),
+                     player.get("hero_card") or player["crest"], border, arch=True, width=3)
+        lettering(painter, QRectF(CENTER - 56, y + 108, 112, 20), player["name"], 13, serif=True)
+        disc(painter, CENTER + 48, y + 99, str(player["resolve"]), "#812f42", "#ec9a9d", 34)
 
         if player["ward"]:
-            disc(painter, CENTER - 48, y + 62, str(player["ward"]), "#285867", "#a9e3dc", 30)
+            disc(painter, CENTER - 48, y + 99, str(player["ward"]), "#285867", "#a9e3dc", 30)
         if player.get("armor"):
-            disc(painter, CENTER - 48, y + 62, str(player["armor"]), "#364953", "#b3d2e0", 30)
+            disc(painter, CENTER - 48, y + 99, str(player["armor"]), "#364953", "#b3d2e0", 30)
         if player.get("hero_frozen"):
             lettering(painter, QRectF(CENTER - 40, y - 10, 80, 24), "Gelé", 14, "#b0e8ff")
         if player.get("show_corpses", bool(player.get("corpses"))):
@@ -106,28 +150,38 @@ class BoardSurface(QGraphicsItem):
         plaque = QRectF(1013, deck_y + 20, 39, 27)
         panel(painter, plaque, QColor("#18242b"), "#866645", 8)
         lettering(painter, plaque, str(player["remaining"]), 19, GOLD, serif=True)
-        mana_limit = self.state.get("mana_cap", TURN_ENERGY)
-        columns = 10 if mana_limit > 10 else 5
-        spacing = 9 if columns == 10 else 18
-        for index in range(mana_limit):
-            painter.save()
-            painter.translate(904 + index % columns * spacing, y + 30 + index // columns * 17)
-            painter.rotate(45)
-            fill = "#35a9eb" if index < player["energy"] else "#223842"
-            border = "#77b7d3" if index < max(player.get("max_mana", 0), player["energy"]) else "#405764"
-            locked = player.get("overload_locked", 0)
-            if locked and player["max_mana"] - locked <= index < player["max_mana"]:
-                fill, border = "#683358", "#dc88bc"
-            crystal = 3.2 if columns == 10 else 5
-            panel(painter, QRectF(-crystal, -crystal, crystal * 2, crystal * 2), QColor(fill), border, 2)
-            painter.restore()
-        mana = f"{player['energy']}/{player['max_mana']} mana" if player.get("max_mana") else f"{player['energy']} énergie"
-        lettering(painter, QRectF(900, y + 52, 83, 24), mana, 13, "#a9dcf5")
+        crystal_count = min(self.state.get("mana_cap", TURN_ENERGY),
+                            max(player.get("max_mana", 0), player["energy"]))
+        mana = f"{player['energy']}/{player.get('max_mana', 0)}"
+        if opponent:
+            lettering(painter, QRectF(703, 55, 53, 22), mana, 13, "#e9f7ff", serif=True)
+        else:
+            mana_x, mana_y = 790, 687
+            lettering(painter, QRectF(mana_x - 64, mana_y - 13, 54, 26), mana, 13,
+                      "#e9f7ff", serif=True)
+            for index in range(crystal_count):
+                center = QPointF(mana_x + index * 22, mana_y)
+                active = index < player["energy"]
+                locked = player.get("overload_locked", 0)
+                fill = QColor("#26a9f4" if active else "#253b50")
+                edge = QColor("#a8e8ff" if active else "#627f93")
+                if locked and player.get("max_mana", 0) - locked <= index < player.get("max_mana", 0):
+                    fill, edge = QColor("#963b8c"), QColor("#f0a3e6")
+                hexagon = QPolygonF([
+                    QPointF(center.x() - 8, center.y() - 5), QPointF(center.x(), center.y() - 10),
+                    QPointF(center.x() + 8, center.y() - 5), QPointF(center.x() + 8, center.y() + 5),
+                    QPointF(center.x(), center.y() + 10), QPointF(center.x() - 8, center.y() + 5),
+                ])
+                painter.setBrush(fill)
+                painter.setPen(QPen(edge, 1.8))
+                painter.drawPolygon(hexagon)
 
 
 class BoardView(QWidget):
     action = Signal(dict)
     leave = Signal()
+    restart = Signal()
+    return_home = Signal()
 
     def __init__(self, stylesheet: str) -> None:
         super().__init__()
@@ -150,44 +204,65 @@ class BoardView(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        top = QWidget()
-        top.setObjectName("duelHeader")
-        header = QHBoxLayout(top)
-        header.setContentsMargins(18, 8, 15, 8)
-        self.notice = QLabel("En attente de l’état du duel…")
+        self.notice = QLabel("En attente de l’état du duel…", self)
         self.notice.setTextFormat(Qt.TextFormat.PlainText)
         self.notice.setObjectName("duelNotice")
-        header.addWidget(self.notice, 1)
-        self.turn_remaining = QLabel()
-        self.turn_remaining.hide()
-        header.addWidget(self.turn_remaining)
-        self.turn_fuse = QProgressBar()
-        self.turn_fuse.setRange(0, 15_000)
-        self.turn_fuse.setTextVisible(False)
-        self.turn_fuse.setFixedSize(110, 7)
-        self.turn_fuse.setStyleSheet(
-            "QProgressBar { background: #312728; border: 0; border-radius: 3px; }"
-            "QProgressBar::chunk { background: #d98742; border-radius: 3px; }"
+        self.notice.hide()
+        self.result_overlay = QFrame(self)
+        self.result_overlay.setObjectName("duelResultOverlay")
+        result_layout = QVBoxLayout(self.result_overlay)
+        result_layout.setContentsMargins(26, 22, 26, 22)
+        result_layout.setSpacing(14)
+        self.result_title = QLabel("", self.result_overlay)
+        self.result_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.result_title.setStyleSheet("font: bold 28px Georgia; color: #ffe0a2;")
+        result_layout.addWidget(self.result_title)
+        self.restart_button = QPushButton("Rejouer · choisir un deck", self.result_overlay)
+        self.restart_button.setStyleSheet(self.style)
+        self.restart_button.clicked.connect(self.restart.emit)
+        result_layout.addWidget(self.restart_button)
+        self.home_button = QPushButton("Quitter la session · Accueil", self.result_overlay)
+        self.home_button.setStyleSheet(self.style)
+        self.home_button.clicked.connect(self.return_home.emit)
+        result_layout.addWidget(self.home_button)
+        self.result_overlay.setStyleSheet(
+            "QFrame#duelResultOverlay { background: rgba(25, 28, 37, 238); "
+            "border: 3px solid #d6a65b; border-radius: 16px; }"
         )
-        self.turn_fuse.hide()
-        header.addWidget(self.turn_fuse)
-        leave_button = QPushButton("Quitter la session")
-        leave_button.clicked.connect(self.leave.emit)
-        header.addWidget(leave_button)
-        layout.addWidget(top)
+        self.result_overlay.setFixedWidth(390)
+        self.result_overlay.hide()
+        self.leave_shortcut = QShortcut(Qt.Key.Key_Escape, self)
+        self.leave_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.leave_shortcut.activated.connect(self.leave.emit)
 
         self.scene = QGraphicsScene(self)
-        self.scene.setSceneRect(0, 0, WIDTH, HEIGHT)
+        self.scene.setSceneRect(0, 0, STANDARD_WIDTH, STANDARD_HEIGHT)
         self.combat = CombatEffects(self.scene, self)
+        self.fuse_sound = QSoundEffect(self)
+        fuse_path = Path(__file__).resolve().parents[1] / "assets" / "fuse.wav"
+        self.fuse_sound.setSource(QUrl.fromLocalFile(str(fuse_path)))
+        self.fuse_sound.setVolume(.24)
+        self.fuse_sound.setLoopCount(QSoundEffect.Loop.Infinite.value)
+        self.fuse_sound_requested = False
+        self.fuse_sound.statusChanged.connect(self._sync_fuse_sound)
+        self.background = self.scene.addPixmap(make_standard_backdrop())
+        self.background.setZValue(-100)
+        self.layer = QGraphicsItemGroup()
+        # Groups consume child input by default; keep the scene's controls live.
+        self.layer.setHandlesChildEvents(False)
+        self.scene.addItem(self.layer)
+        self.layer.setPos(BOARD_OFFSET_X, 0)
+        self.layer.setScale(BOARD_SCALE)
         self.surface = BoardSurface()
-        self.scene.addItem(self.surface)
+        self.surface.setParentItem(self.layer)
         self.end = QPushButton("Fin du tour")
         self.end.setStyleSheet(self.style)
         self.end.setObjectName("endTurn")
-        self.end.setFixedSize(130, 48)
+        self.end.setFixedSize(170, 48)
         self.end.clicked.connect(self._confirm_turn)
         self.end_proxy = self.scene.addWidget(self.end)
-        self.end_proxy.setPos(962, 325)
+        self.end_proxy.setParentItem(self.layer)
+        self.end_proxy.setPos(881, 325)
         self.end_proxy.setZValue(5)
         self.end_proxy.hide()
         self.view = BattleView(self.scene)
@@ -198,12 +273,12 @@ class BoardView(QWidget):
 
     def reset(self, message: str = "En attente de l’état du duel…") -> None:
         self.state = None
+        self.result_overlay.hide()
         self.surface.state = None
         self.pending = False
         self.notice.setText(message)
         self.turn_timer.stop()
-        self.turn_remaining.hide()
-        self.turn_fuse.hide()
+        self._clear_fuse()
         self.mulligan_choices.clear()
         self.end_proxy.hide()
         self.combat.clear()
@@ -215,6 +290,7 @@ class BoardView(QWidget):
         previous = self.state
         advance = previous is not None and previous["revision"] < state["revision"]
         consecutive = advance and state["revision"] == previous["revision"] + 1
+        visual_events = (state.get("motion") or {}).get("visual_events", ()) if consecutive else ()
         self.combat.clear()
         cue = self._capture_combat(state.get("motion")) if consecutive else None
         self.state = state
@@ -226,18 +302,71 @@ class BoardView(QWidget):
                 self.turn_timer.start()
         else:
             self.turn_timer.stop()
-            self.turn_remaining.hide()
-            self.turn_fuse.hide()
+            self._clear_fuse()
         self.notice.setText(error or self._turn_text())
         self._render()
+        if state.get("winner") is not None:
+            self.turn_timer.stop()
+            self._clear_fuse()
+            winner = state["winner"]
+            self.result_title.setText(
+                "Égalité !" if winner == DRAW else
+                "Victoire !" if winner == state["viewer"] else "Défaite"
+            )
+            self.end_proxy.hide()
+            self.result_overlay.adjustSize()
+            self._position_result_overlay()
+            self.result_overlay.show()
+            self.result_overlay.raise_()
+        else:
+            self.result_overlay.hide()
         if cue is not None:
             self._play_combat(*cue)
+        if visual_events:
+            self._play_visual_events(visual_events)
         if advance:
             for index, player in enumerate(state["players"]):
                 damage = previous["players"][index]["resolve"] - player["resolve"]
                 if damage > 0:
                     y = PLAYER_Y if index == state["viewer"] else ENEMY_Y
                     self._float_damage(damage, y)
+
+    def _play_visual_events(self, events: list[dict] | tuple[dict, ...]) -> None:
+        viewer = self.state["viewer"]
+        for index, event in enumerate(events):
+            actor = event["actor"]
+            local = actor == viewer
+            key = event.get("card")
+            face_up = event["kind"] == "play" or local
+            if face_up and key:
+                card = self.cards.get(key)
+                path = art_file(key)
+                if not path.is_file() and card and card.art_id:
+                    path = art_file(card.art_id)
+                image = trim_card_art(QPixmap(str(path))) if path.is_file() else QPixmap()
+            else:
+                image = QPixmap()
+            if image.isNull():
+                image = QPixmap(130, 190)
+                image.fill(Qt.GlobalColor.transparent)
+                painter = QPainter(image)
+                card_back(painter, QRectF(2, 2, 126, 186))
+                painter.end()
+            image = image.scaled(130, 190, Qt.AspectRatioMode.KeepAspectRatio,
+                                 Qt.TransformationMode.SmoothTransformation)
+
+            if event["kind"] == "play":
+                hero_y = PLAYER_Y + 45 if local else ENEMY_Y + 45
+                board_y = LOWER_FIELD.center().y() if local else ENEMY_BOARD.center().y()
+                origin = _scene_point(QPointF(CENTER, hero_y))
+                destination = _scene_point(QPointF(CENTER, board_y + index * 6))
+            elif local:
+                origin = _scene_point(OWN_DECK.center())
+                destination = _scene_point(QPointF(CENTER + index * 10, 666))
+            else:
+                origin = _scene_point(QPointF(1032, 261))
+                destination = _scene_point(QPointF(CENTER + index * 10, 20))
+            self.combat.fly_card(image, origin, destination)
 
     def show_error(self, message: str) -> None:
         self.pending = False
@@ -261,6 +390,7 @@ class BoardView(QWidget):
 
     def _place(self, widget: QWidget, x: float, y: float, z: int = 1):
         proxy = self.scene.addWidget(widget)
+        proxy.setParentItem(self.layer)
         proxy.setPos(x, y)
         proxy.setToolTip(widget.toolTip())
         proxy.setData(0, z)
@@ -349,7 +479,7 @@ class BoardView(QWidget):
                         if unit.get("silenced") or unit.get("stolen_taunt")}
             granted_taunt = {index for index, unit in enumerate(remote["board"]) if unit.get("granted_taunt")}
             strike_zones = [
-                DropZone(target, ENEMY_HERO if target == HERO_TARGET
+                DropZone(target, _scene_rect(ENEMY_HERO) if target == HERO_TARGET
                          else self.opponent_units[target].sceneBoundingRect())
                 for target in attack_targets((unit["card"] for unit in remote["board"]), self.cards,
                                              hidden, silenced, granted_taunt, ignore_taunt=own.get("ignores_taunt", False))
@@ -358,7 +488,7 @@ class BoardView(QWidget):
             self.view.zones["strike"] = strike_zones
             self.view.zones["rush"] = [zone for zone in strike_zones if zone.target != HERO_TARGET]
             self.view.zones["hero_strike"] = strike_zones
-            self.view.zones["play"] = [DropZone(None, OWN_BOARD)]
+            self.view.zones["play"] = [DropZone(None, _scene_rect(OWN_BOARD))]
             self.view.zones["place_unit"] = self._placement_zones(len(own["board"]))
             board_limit = self.state.get("board_limit", BOARD_CAPACITY)
             either_side = []
@@ -371,7 +501,9 @@ class BoardView(QWidget):
                 self.view.zones[kind] = self._spell_zones(kind)
             self.view.zones["location_target"] = self._spell_zones("any_unit", respect_elusive=False)
             if own["energy"]:
-                self.view.zones[TRADE_TARGET] = [DropZone(TRADE_TARGET, OWN_DECK.adjusted(-8, -8, 8, 8))]
+                self.view.zones[TRADE_TARGET] = [
+                    DropZone(TRADE_TARGET, _scene_rect(OWN_DECK.adjusted(-8, -8, 8, 8)))
+                ]
 
         if self._active() and own.get("hero_attack") and not own["hero_attacked"] and not own.get("hero_frozen"):
             text = f"Glisse ton héros vers une cible · {own['hero_attack']} ATQ"
@@ -405,6 +537,8 @@ class BoardView(QWidget):
             card = self.cards[key]
             offset = index - (len(hand) - 1) / 2
             button = HandCard(key, self.cards, cost=costs[index], resource=resources[index])
+            button.setToolTip("")
+            button.setProperty("handHoverEnabled", not choosing)
             space = (card.effect not in {"", "location"} or len(own["board"]) + len(own.get("locations", ()))
                      < self.state.get("board_limit", BOARD_CAPACITY))
             if card.playable_on_enemy_board:
@@ -435,14 +569,26 @@ class BoardView(QWidget):
                 button.setCheckable(True)
                 button.setChecked(index in self.mulligan_choices)
                 button.toggled.connect(lambda checked, slot=index: self._select_mulligan(slot, checked))
-            proxy = self._place(button, CENTER - 63 + offset * 93, 605 + abs(offset) * 4, 10 + index)
+            if choosing:
+                base_scale = 1.15
+                x = CENTER - button.width() / 2 + offset * 132
+                y, z = 300, 50 + index
+            else:
+                base_scale = .76
+                base_width = button.width() * base_scale
+                spacing = min(86, (300 - base_width) / max(1, len(hand) - 1))
+                x = CENTER - button.width() / 2 + offset * spacing
+                y, z = 592, 10 + index
+            proxy = self._place(button, x, y, z)
             if allowed or trade:
                 proxy.setData(DRAG_SOURCE, [drag_kind if allowed else "trade_only", index])
             if trade:
                 proxy.setData(TRADE_SOURCE, True)
-            proxy.setTransformOriginPoint(63, 135)
-            proxy.setRotation(offset * 5)
-            proxy.setScale(.95)
+            proxy.setTransformOriginPoint(button.width() / 2, button.height() - 5)
+            proxy.setData(4, 0 if choosing else offset * 5)
+            proxy.setRotation(0 if choosing else offset * 5)
+            proxy.setScale(base_scale)
+            proxy.setData(5, base_scale)
             self.card_buttons.append(button)
         choices = self.state.get("choices", ())
         if self.state.get("rewind_available") and self._local_turn():
@@ -513,7 +659,7 @@ class BoardView(QWidget):
         self._place(badge, CENTER + 165, y + 73, 4)
 
     def _placement_zones(self, count: int, *, friendly: bool = True) -> list[DropZone]:
-        board = OWN_BOARD if friendly else ENEMY_BOARD
+        board = _scene_rect(OWN_BOARD if friendly else ENEMY_BOARD)
         centers = [self.unit_sprites[(friendly, index)].sceneBoundingRect().center().x() for index in range(count)]
         edges = [board.left(), *centers, board.right()]
         return [
@@ -546,11 +692,11 @@ class BoardView(QWidget):
         if targets in {"any_character", "any_hero"} and not (
             respect_elusive and self.state["players"][viewer].get("hero_elusive")
         ):
-            zones.append(DropZone(OWN_HERO_TARGET, OWN_HERO))
+            zones.append(DropZone(OWN_HERO_TARGET, _scene_rect(OWN_HERO)))
         if ((targets.endswith("_character") or targets == "any_hero")
                 and not self.state["players"][1 - viewer].get("hero_immune")
                 and not (respect_elusive and self.state["players"][1 - viewer].get("hero_elusive"))):
-            zones.append(DropZone(HERO_TARGET, ENEMY_HERO))
+            zones.append(DropZone(HERO_TARGET, _scene_rect(ENEMY_HERO)))
         return zones
 
     def _render_power(self, player: dict, y: int, *, local: bool, enemy_count: int = 0) -> PowerToken | None:
@@ -558,7 +704,9 @@ class BoardView(QWidget):
             primary = None
             for index, key in enumerate(passive_powers):
                 token = PowerToken(key, False, False, local)
-                proxy = self._place(token, CENTER + 75 + 84 * index, y + 3, 3)
+                power_x = 610
+                power_y = 554 if local else 88
+                proxy = self._place(token, power_x + 84 * index, power_y, 20 if local else 3)
                 proxy.setToolTip(token.toolTip())
                 if index == 0:
                     primary = token
@@ -578,7 +726,7 @@ class BoardView(QWidget):
         )
         token = PowerToken(power_key, player["power_used"], allowed, local, cost=player.get("power_cost"),
                            damage=player.get("power_damage"))
-        proxy = self._place(token, CENTER + 75, y + 3, 3)
+        proxy = self._place(token, 610, 554 if local else 88, 20 if local else 3)
         proxy.setToolTip(token.toolTip())
         if allowed:
             if power.targets:
@@ -600,6 +748,7 @@ class BoardView(QWidget):
         item.setBrush(QColor("#ffe5a1"))
         item.setPen(QPen(QColor("#7e3425"), 1.1))
         item.setZValue(95)
+        item.setParentItem(self.layer)
         item.setPos(CENTER - 27, y + 22)
         animation = QVariantAnimation(self)
         animation.setStartValue(0.0)
@@ -629,6 +778,11 @@ class BoardView(QWidget):
             ready = friendly and unit["ready"] and unit["attack"] > 0 and self._active()
             token = UnitToken(unit, ready, self.cards)
             proxy = self._place(token, CENTER - 48 + offset * 106, y, 2)
+            art_path = art_file(unit["card"])
+            if not art_path.is_file() and self.cards[unit["card"]].art_id:
+                art_path = art_file(self.cards[unit["card"]].art_id)
+            if art_path.is_file():
+                proxy.setData(PREVIEW_ART, str(art_path))
             self.unit_sprites[(friendly, index)] = proxy
             if ready:
                 proxy.setData(DRAG_SOURCE, ["rush" if unit.get("rush_only") else "strike", index])
@@ -677,12 +831,12 @@ class BoardView(QWidget):
             portrait(painter, QRectF(2, 2, 86, 84), self.state["players"][actor]["crest"],
                      GOLD, oval=True, width=3)
             painter.end()
-            source = Sprite(art, QPointF(CENTER, y + 42))
+            source = Sprite(art, _scene_point(QPointF(CENTER, y + 42)))
         elif origin is not None:
             source = unit_snapshot(friendly, origin)
 
         if destination == HERO_TARGET:
-            target = QPointF(CENTER, (ENEMY_Y if friendly else PLAYER_Y) + 42)
+            target = _scene_point(QPointF(CENTER, (ENEMY_Y if friendly else PLAYER_Y) + 42))
         elif destination is not None:
             proxy = self.unit_sprites.get((not friendly, destination))
             if proxy is not None:
@@ -720,12 +874,23 @@ class BoardView(QWidget):
         title.setStyleSheet(self.style)
         title.setFixedSize(59, 29)
         title.clicked.connect(self._open_history)
-        self._place(title, 8, 23)
-        for index, event in enumerate(reversed(self.state["history"][-9:])):
+        self._place(title, 76, 177)
+        for index, event in enumerate(reversed(self.state["history"][-6:])):
             key = next((key for key, card in self.cards.items() if card.name in event), None)
             button = HistoryTile(key, event)
             button.clicked.connect(self._open_history)
-            self._place(button, 13, 68 + index * 59)
+            self._place(button, 85, 220 + index * 38)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._position_result_overlay()
+
+    def _position_result_overlay(self) -> None:
+        if hasattr(self, "result_overlay"):
+            self.result_overlay.move(
+                (self.width() - self.result_overlay.width()) // 2,
+                (self.height() - self.result_overlay.height()) // 2,
+            )
 
     def _open_history(self) -> None:
         dialog = QDialog(self)
@@ -930,6 +1095,7 @@ class BoardView(QWidget):
         if not self._active() and not (resolving and self._local_turn() and not self.pending) and not emote:
             return
         state = self.state
+        self._clear_fuse()
         self.pending = True
         self.end.setEnabled(False)
         if self.power_button is not None:
@@ -961,16 +1127,36 @@ class BoardView(QWidget):
         else:
             self._submit("end")
 
+    def _sync_fuse_sound(self) -> None:
+        if (self.fuse_sound_requested and not self.fuse_sound.isPlaying()
+                and self.fuse_sound.status() == QSoundEffect.Status.Ready):
+            self.fuse_sound.play()
+
+    def _start_fuse_sound(self) -> None:
+        self.fuse_sound_requested = True
+        self._sync_fuse_sound()
+
+    def _clear_fuse(self) -> None:
+        self.fuse_sound_requested = False
+        if self.fuse_sound.isPlaying():
+            self.fuse_sound.stop()
+        if hasattr(self, "surface"):
+            self.surface.fuse_progress = 0.0
+            self.surface.update()
+
     def _tick_turn(self) -> None:
         if not self._local_turn() or self.pending:
+            if not self._local_turn():
+                self._clear_fuse()
             return
         remaining = max(0, TURN_SECONDS * 1000 - self.turn_clock.elapsed())
-        if remaining <= 15_000:
-            seconds = (remaining + 999) // 1000
-            self.turn_remaining.setText(f"{seconds} s")
-            self.turn_fuse.setValue(remaining)
-            self.turn_remaining.show()
-            self.turn_fuse.show()
+        fuse_remaining = FUSE_SECONDS * 1000
+        if remaining <= fuse_remaining:
+            self.surface.fuse_progress = 1 - remaining / fuse_remaining
+            self.surface.update()
+            self._start_fuse_sound()
+        else:
+            self._clear_fuse()
         if not remaining:
             kind = "keep_timeline" if self.state.get("rewind_available") else "choose" if self.state.get("choices") else "end"
             self._submit(kind)
@@ -985,7 +1171,7 @@ class HistoryTile(QPushButton):
         super().__init__()
         self.key = key
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setFixedSize(49, 49)
+        self.setFixedSize(38, 38)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip(event)
         self.setAccessibleName(event)
@@ -993,9 +1179,9 @@ class HistoryTile(QPushButton):
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
-        rect = QRectF(2, 2, 45, 45)
+        rect = QRectF(2, 2, 34, 34)
         if self.key:
             portrait(painter, rect, self.key, GOLD if self.underMouse() else "#8f7350")
         else:
             panel(painter, rect, QColor("#233138"), "#7f6746")
-            lettering(painter, rect, "↻", 26, GOLD)
+            lettering(painter, rect, "↻", 20, GOLD)

@@ -53,6 +53,8 @@ class MainWindow(QMainWindow):
         self.lobby.solo_available.connect(self.card_board.set_solo_available)
         self.peer_phase = "offline"
         self.session_page.leave.connect(self._leave_board)
+        self.session_page.restart.connect(lambda: self._finish_duel_to(PAGE_PLAY))
+        self.session_page.return_home.connect(lambda: self._finish_duel_to(PAGE_HOME))
         self.duel = DuelSession(database, self.lobby.node, self.session_page)
         self.sync_view.sync.finished.connect(self._refresh_collection)
         self.network = QLabel("P2P · Hors ligne")
@@ -157,6 +159,11 @@ class MainWindow(QMainWindow):
         shell = QWidget()
         shell.setObjectName("viewShell")
         layout = QVBoxLayout(shell)
+        if content is self.session_page:
+            layout.setContentsMargins(0, 0, 0, 0)
+            layout.setSpacing(0)
+            layout.addWidget(content, 1)
+            return shell
         layout.setContentsMargins(18, 12, 18, 16)
         layout.setSpacing(10)
         header = QFrame()
@@ -227,6 +234,15 @@ class MainWindow(QMainWindow):
         self.lobby.set_solo_active(False)
         self.network.setText("P2P · Hors ligne")
         self._show_page(PAGE_PLAY)
+
+    def _finish_duel_to(self, page: int) -> None:
+        if self.duel.solo:
+            self.duel.leave_solo()
+            self.lobby.set_solo_active(False)
+            self.network.setText("P2P · Hors ligne")
+        else:
+            self.lobby.leave()
+        self._show_page(page)
 
     def _session_changed(self, phase: str, detail: str) -> None:
         labels = {"offline": "Hors ligne", "listening": "En écoute", "connected": "Connecté"}

@@ -6,12 +6,17 @@ from dataclasses import dataclass
 from math import hypot
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QTimer, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
-from PySide6.QtWidgets import QApplication, QGraphicsProxyWidget, QGraphicsScene, QGraphicsView, QToolTip
+from PySide6.QtGui import QColor, QPainter, QPen, QPixmap, QPolygonF
+from PySide6.QtWidgets import (
+    QApplication, QGraphicsPixmapItem, QGraphicsProxyWidget, QGraphicsScene, QGraphicsView, QToolTip,
+)
+
+from hearthforge.ui.widgets.card_widget import trim_card_art
 
 DRAG_SOURCE = 1
 TRADE_SOURCE = 2
 TRADE_TARGET = "trade"
+PREVIEW_ART = 3
 
 
 @dataclass(frozen=True)
@@ -44,11 +49,12 @@ class BattleView(QGraphicsView):
         self.preview.setInterval(260)
         self.preview.timeout.connect(self._show_preview)
         self.pointer = QPoint()
-        self.preview_item = None
+        self.preview_source = None
+        self.preview_card = None
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        self.fitInView(self.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+        self.fitInView(self.sceneRect(), Qt.AspectRatioMode.IgnoreAspectRatio)
 
     def viewportEvent(self, event) -> bool:
         if event.type() == QEvent.Type.ToolTip:
@@ -57,15 +63,55 @@ class BattleView(QGraphicsView):
             return True
         if event.type() == QEvent.Type.Leave and hasattr(self, "preview"):
             self._hide_preview()
+            self._reset_hand_hover()
         return super().viewportEvent(event)
 
+    def _reset_hand_hover(self) -> None:
+        for item in self.scene().items():
+            if isinstance(item, QGraphicsProxyWidget) and item.data(5) is not None:
+                item.setScale(item.data(5))
+                item.setRotation(item.data(4) or 0)
+                item.setZValue(item.data(0) or 1)
+
     def _hide_preview(self) -> None:
-        self.preview_item = None
+        self.preview_source = None
         self.preview.stop()
         QToolTip.hideText()
+        if self.preview_card is not None:
+            self.scene().removeItem(self.preview_card)
+            self.preview_card = None
 
     def _show_preview(self) -> None:
         item = self.itemAt(self.pointer)
+        if item is self.preview_card:
+            self._hide_preview()
+            return
+        if self.source is None and isinstance(item, QGraphicsProxyWidget):
+            art_path = item.data(PREVIEW_ART)
+            art = trim_card_art(QPixmap(art_path)) if art_path else QPixmap()
+            if not art.isNull():
+                if self.preview_card is not None:
+                    self.scene().removeItem(self.preview_card)
+                    self.preview_card = None
+                art = art.scaled(160, 228, Qt.AspectRatioMode.KeepAspectRatio,
+                                Qt.TransformationMode.SmoothTransformation)
+                self.preview_card = QGraphicsPixmapItem(art)
+                self.preview_card.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+                self.preview_card.setZValue(1000)
+                bounds = item.sceneBoundingRect()
+                scene_bounds = self.sceneRect()
+                x = bounds.right() + 14
+                if x + art.width() > scene_bounds.right():
+                    x = bounds.left() - art.width() - 14
+                y = bounds.center().y() - art.height() / 2
+                y = min(max(y, scene_bounds.top() + 8), scene_bounds.bottom() - art.height() - 8)
+                self.preview_card.setPos(x, y)
+                self.scene().addItem(self.preview_card)
+                QToolTip.hideText()
+                return
+        if self.preview_card is not None:
+            self.scene().removeItem(self.preview_card)
+            self.preview_card = None
         if self.source is None and isinstance(item, QGraphicsProxyWidget) and item.toolTip():
             bounds = self.mapFromScene(item.sceneBoundingRect()).boundingRect()
             QToolTip.showText(self.viewport().mapToGlobal(self.pointer), item.toolTip(),
@@ -93,9 +139,9 @@ class BattleView(QGraphicsView):
         if self.source is None:
             self.pointer = event.position().toPoint()
             item = self.itemAt(self.pointer)
-            if item is not self.preview_item:
+            if item is not self.preview_source:
                 self._hide_preview()
-                self.preview_item = item
+                self.preview_source = item
                 if isinstance(item, QGraphicsProxyWidget) and item.toolTip():
                     self.preview.start()
             super().mouseMoveEvent(event)
@@ -106,7 +152,16 @@ class BattleView(QGraphicsView):
             kind, _ = self.source.data(DRAG_SOURCE)
             if kind in {"play", "place_unit", "any_unit", "any_character", "enemy_unit", "enemy_character",
                         "wounded_unit", "trade_only"}:
-                self.ghost = self.scene().addPixmap(self.source.widget().grab())
+                ghost = self.source.widget().grab()
+                top_edge = self.source.mapToScene(QPointF(self.source.widget().width(), 0))
+                left_edge = self.source.mapToScene(QPointF(0, self.source.widget().height()))
+                origin = self.source.mapToScene(QPointF(0, 0))
+                width_vector, height_vector = top_edge - origin, left_edge - origin
+                ghost_width = max(1, round(hypot(width_vector.x(), width_vector.y())))
+                ghost_height = max(1, round(hypot(height_vector.x(), height_vector.y())))
+                ghost = ghost.scaled(ghost_width, ghost_height, Qt.AspectRatioMode.IgnoreAspectRatio,
+                                     Qt.TransformationMode.SmoothTransformation)
+                self.ghost = self.scene().addPixmap(ghost)
                 self.ghost.setZValue(120)
                 self.ghost.setOpacity(.88)
             self.drag_started.emit(kind)
@@ -143,6 +198,7 @@ class BattleView(QGraphicsView):
 
     def cancel_drag(self) -> None:
         self._hide_preview()
+        self._reset_hand_hover()
         self.source = None
         self.moving = False
         if self.ghost is not None:

@@ -303,7 +303,7 @@ _SPELL_PATTERNS = (
      "hero_attack_three_turns", ""),
     (r"vous piochez vos (\d+) cartes au coût le plus élevé\. votre adversaire pioche vos (\d+) cartes au coût le plus bas",
      "split_cost_draw", ""),
-    (r"réduit de \((\d+)\) cristaux? le coût de tous les dragons de votre main", "discount_dragons_in_hand", ""),
+    (r"réduit de \((\d+)\) crist(?:al|aux) le coût de tous les dragons de votre main", "discount_dragons_in_hand", ""),
     (r"(invoque) des dragonnets 1/1 jusqu'à ce que votre plateau soit plein", "fill_whelps", ""),
     (r"fixe à (\d+) les points de vie restants d'un héros ou d'une héroïne", "set_hero_health", "any_hero"),
     (r"vous choisissez un personnage\. si c'est un personnage allié, lui rend (\d+) pv\. "
@@ -334,9 +334,9 @@ _SPELL_PATTERNS = (
     (r"vol de vie[.,]? inflige (\d+) points? de dégâts répartis de façon aléatoire entre tous les serviteurs adverses",
      "lifesteal_split_enemy_minions", ""),
     (r"invoque des serviteurs aléatoires valant un total de (\d+) cristaux de mana", "summon_mana_budget", ""),
-    (r"invoque une bête aléatoire coûtant (\d+) cristaux?\. elle attaque un personnage adverse aléatoire",
+    (r"invoque une bête aléatoire coûtant (\d+) crist(?:al|aux)\. elle attaque un personnage adverse aléatoire",
      "summon_beast_forced_attack", ""),
-    (r"ajoute un serviteur aléatoire dans votre main\. il coûte \((\d+)\) cristaux? de moins",
+    (r"ajoute un serviteur aléatoire dans votre main\. il coûte \((\d+)\) crist(?:al|aux) de moins",
      "generate_discounted_minion", ""),
     (r"les deux adversaires s'équipent d'une arme aléatoire\. donne \+(1)/\+1 à la vôtre",
      "equip_random_weapons_buff", ""),
@@ -356,8 +356,8 @@ _SPELL_PATTERNS = (
     (r"inflige (\d+) points? de dégâts à un adversaire aléatoire", "random_enemy_damage", ""),
     (r"(réduit) au silence un serviteur adverse aléatoire et le détruit", "silence_destroy_random", ""),
     (r"(invoque) un serviteur aléatoire du passé", "summon_past_minion", ""),
-    (r"invoque un serviteur aléatoire du passé coûtant (\d+) cristaux?", "summon_past_minion", ""),
-    (r"vous obtenez un serviteur aléatoire du passé coûtant (\d+) cristaux?", "generate_past_minion", ""),
+    (r"invoque un serviteur aléatoire du passé coûtant (\d+) crist(?:al|aux)", "summon_past_minion", ""),
+    (r"vous obtenez un serviteur aléatoire du passé coûtant (\d+) crist(?:al|aux)", "generate_past_minion", ""),
     (r"(ajoute) un serviteur légendaire aléatoire du passé dans votre main", "generate_past_legendary", ""),
     (r"(vous) piochez une autre copie des cartes que vous avez jouées pendant cette partie"
      r"(?:\.@\s*\(@ cartes\))?", "draw_copies_of_played_cards", ""),
@@ -377,7 +377,7 @@ _SPELL_PATTERNS = (
     (r"invoque un totem de base aléatoire", "summon_random_totem", ""),
     (r"ajoute un sort boule de feu dans votre main", "add_token_to_hand", ""),
     (r"donne \+(2)/\+2 aux serviteurs adjacents", "buff_adjacent_two", ""),
-    (r"vous piochez (\d+) dragons\. réduit leur coût de \(1\) cristaux?", "draw_discounted_dragons", ""),
+    (r"vous piochez (\d+) dragons\. réduit leur coût de \(1\) crist(?:al|aux)", "draw_discounted_dragons", ""),
     (r"inflige (\d+) points? de dégâts à un serviteur adverse aléatoire", "random_enemy_minion_damage", ""),
     (r"inflige (\d+) points? de dégâts à (deux|\d+) serviteurs adverses aléatoires", "random_enemy_minion_damage", ""),
     (r"renvoie un serviteur allié du champ de bataille et le place dans votre main", "return_own_minion", "friendly_unit"),
@@ -428,7 +428,7 @@ _SPELL_PATTERNS = (
     (r"inflige (\d+) points? de dégâts\. invoque une hyène 1/1 avec ruée", "damage_and_summon_hyena", "any_character"),
     (r"gagne \+(\d+) pv pour chaque carte dans votre main", "buff_self_health_per_hand", ""),
     (r"dans (\d+) tours?, choisissez une capacité de c'thun à déclencher", "schedule_cthun", ""),
-    (r"réduit le coût de c'thun de \((\d+)\) cristaux?\. choisissez une capacité de c'thun à déclencher",
+    (r"réduit le coût de c'thun de \((\d+)\) crist(?:al|aux)\. choisissez une capacité de c'thun à déclencher",
      "discount_and_choose_cthun", ""),
     (r"(choisissez) une capacité de c'thun à déclencher", "choose_cthun_ability", ""),
     (r"(si) c'thun était dans votre deck en début de partie, choisissez l'une de ses capacités à déclencher",
@@ -475,7 +475,7 @@ _SPELL_PATTERNS = (
     (r"inflige (des) dégâts égaux à l'attaque de ce serviteur répartis aléatoirement entre tous les adversaires",
      "split_own_attack", ""),
     (r"(gagne) \+4/\+4 si vous avez 10 points d'armure ou plus", "buff_self_if_armor", ""),
-    (r"(place) un arpenteur des prairies au fond de votre deck\. il coûte \(1\) cristaux?",
+    (r"(place) un arpenteur des prairies au fond de votre deck\. il coûte \(1\) crist(?:al|aux)",
      "shuffle_self_to_bottom", ""),
     (r"(pour) chaque sort du sacré dans votre deck, y place une copie avec jouée quand piochée",
      "copy_holy_spells", ""),
@@ -500,10 +500,10 @@ _SPELL_PATTERNS = (
     (r"vous piochez (\d+) cartes?", "draw", ""),
     (r"vous gagnez (\d+) points? d'armure", "armor", ""),
     (r"gagne (\d+) points? d'armure", "armor", ""),
-    (r"vous gagnez (\d+) cristaux? de mana", "ramp", ""),
+    (r"vous gagnez (\d+) crist(?:al|aux) de mana", "ramp", ""),
     (r"donne \+(\d+) atq à votre héros pendant ce tour", "hero_attack", ""),
     (r"donne \+(\d+) atq à votre héros pendant ce tour\. vous piochez une carte", "hero_attack_draw", ""),
-    (r"réinitialise (\d+) cristaux? de mana", "refresh_mana", ""),
+    (r"réinitialise (\d+) crist(?:al|aux) de mana", "refresh_mana", ""),
     (r"donne \+(\d+) atq à un serviteur", "buff_attack", "any_unit"),
     (r"(?:donne )?\+(\d+) pv et provocation(?: à un serviteur)?", "buff_taunt", "any_unit"),
     (r"(détruit) un serviteur adverse", "destroy", "enemy_unit"),
@@ -529,7 +529,7 @@ _SPELL_PATTERNS = (
      "oathbinder_aura", ""),
     (r"inflige (\d+) points? de dégâts à chaque serviteur adverse\. place la carte rétorsion finale dans votre deck",
      "sun_reckoning", ""),
-    (r"les sorts de votre adversaire coûtent \((\d+)\) cristaux? de plus au prochain tour",
+    (r"les sorts de votre adversaire coûtent \((\d+)\) crist(?:al|aux) de plus au prochain tour",
      "next_enemy_spell_tax", ""),
     (r"(donne) l'atq de ce serviteur à votre héros ou héroïne pendant ce tour",
      "give_own_attack_to_hero", ""),
@@ -541,7 +541,7 @@ _SPELL_PATTERNS = (
      "schedule_sea_naga", ""),
     (r"inflige (\d+) points? de dégâts à un serviteur\. si vous avez gagné de l'armure pendant ce tour, le détruit à la place",
      "damage_or_destroy_if_armor", "any_unit"),
-    (r"les sorts de votre adversaire coûtent \((\d+)\) cristaux? de plus\. dure 2 tours adverses",
+    (r"les sorts de votre adversaire coûtent \((\d+)\) crist(?:al|aux) de plus\. dure 2 tours adverses",
      "resistance_aura", ""),
     (r"vous gagnez un cristal de mana temporaire au début de votre tour\. dure (\d+) tours",
      "acceleration_aura", ""),
@@ -553,7 +553,7 @@ _SPELL_PATTERNS = (
      "torch_overkill", "wounded_unit"),
     (r"vous gagnez (\d+) points? d'armure\. dans 2 tours, convertit votre total d'armure en un golem avec provocation et aux caractéristiques équivalentes",
      "armor_to_golem", ""),
-    (r"à chaque tour, au lieu de piocher, vous découvrez une carte de votre deck\. elle coûte \((\d+)\) cristaux? de moins\. détruit les deux autres choix",
+    (r"à chaque tour, au lieu de piocher, vous découvrez une carte de votre deck\. elle coûte \((\d+)\) crist(?:al|aux) de moins\. détruit les deux autres choix",
      "discover_instead_of_draw", ""),
     (r"inflige (\d+) points? de dégâts à chaque adversaire indemne", "undamaged_enemies", ""),
     (r"(?:les points de vie de tous les serviteurs passent à) (\d+)", "set_all_health", ""),
@@ -563,7 +563,7 @@ _SPELL_PATTERNS = (
      "damage_survives_draw", "any_unit"),
     (r"(détruit) l'arme de votre adversaire", "destroy_enemy_weapon", ""),
     (r"(votre) adversaire invoque un serviteur aléatoire de sa main", "enemy_summon_from_hand", ""),
-    (r"le prochain sort que vous lancez pendant ce tour coûte \((\d+)\) cristaux? de moins",
+    (r"le prochain sort que vous lancez pendant ce tour coûte \((\d+)\) crist(?:al|aux) de moins",
      "next_spell_discount", ""),
 )
 
@@ -656,7 +656,7 @@ _DRAW_KEYWORDS = {
 def _parse_spell(text: str, *, minion_timing: str = "") -> Spell | None:
     assemble = re.fullmatch(
         r"vous assemblez (?:un |une )?(serviteur|serviteur mage|bête|méca)"
-        r"(?: coûtant \((\d+)\) cristaux?| coûtant (\d+) cristaux?)?"
+        r"(?: coûtant \((\d+)\) crist(?:al|aux)| coûtant (\d+) crist(?:al|aux))?"
         r"(?: avec provocation| avec râle d'agonie| avec un effet à la fin de votre tour)?\.?",
         text,
     )
@@ -685,16 +685,16 @@ def _parse_spell(text: str, *, minion_timing: str = "") -> Spell | None:
                             "vous vous défaussez de 2 cartes aléatoires"}:
         return Spell("discard_own_random", 2)
     if match := re.fullmatch(
-        r"le prochain secret que vous jouez pendant ce tour coûte \((\d+)\) cristaux?\.?", text
+        r"le prochain secret que vous jouez pendant ce tour coûte \((\d+)\) crist(?:al|aux)\.?", text
     ):
         return Spell("next_card_type_discount", int(match[1]), token="secret:set")
     if match := re.fullmatch(
-        r"la prochaine carte avec combo que vous jouez pendant ce tour coûte \((\d+)\) cristaux? de moins\.?",
+        r"la prochaine carte avec combo que vous jouez pendant ce tour coûte \((\d+)\) crist(?:al|aux) de moins\.?",
         text,
     ):
         return Spell("next_card_type_discount", int(match[1]), token="combo:reduce")
     if match := re.fullmatch(
-        r"le prochain élémentaire que vous jouez coûte \((\d+)\) cristaux? de moins\.?", text
+        r"le prochain élémentaire que vous jouez coûte \((\d+)\) crist(?:al|aux) de moins\.?", text
     ):
         return Spell("next_card_type_discount", int(match[1]), token="ELEMENTAL:reduce")
     if match := re.fullmatch(r"(?:vous )?découvre une carte de (.+)", text.rstrip(".")):
@@ -726,7 +726,7 @@ def _parse_spell(text: str, *, minion_timing: str = "") -> Spell | None:
             return Spell("generate_enemy_class_card", 1)
         if match := re.fullmatch(r"vous obtenez une copie d'un serviteur aléatoire différent avec râle d'agonie dans votre main\.?", text):
             return Spell("generate_deathrattle_minion", 1)
-        if match := re.fullmatch(r"vous obtenez un sort coûtant (\d+) cristaux? qui inflige un montant de dégâts égal à l'atq de ce serviteur\.?", text):
+        if match := re.fullmatch(r"vous obtenez un sort coûtant (\d+) crist(?:al|aux) qui inflige un montant de dégâts égal à l'atq de ce serviteur\.?", text):
             return Spell("generate_damage_spell_by_source_attack", int(match[1]))
     if match := re.fullmatch(r"vous piochez (un|\d+) sorts? (.+)\.?", text.rstrip(".")):
         if school := _SPELL_SCHOOLS.get(match[2]):
@@ -838,7 +838,7 @@ def _parse_spell(text: str, *, minion_timing: str = "") -> Spell | None:
             if match := re.fullmatch(r"vous avez lancé (un|deux|trois|\d+) sorts? avec cette carte en main", condition):
                 count = {"un": 1, "deux": 2, "trois": 3}.get(match[1], int(match[1]) if match[1].isdigit() else 1)
                 check = f"spell_cast_while_held:{count}"
-            if match := re.fullmatch(r"vous avez (\d+) cristaux? de mana", condition):
+            if match := re.fullmatch(r"vous avez (\d+) crist(?:al|aux) de mana", condition):
                 check = f"max_mana_min:{match[1]}"
             elif match := re.fullmatch(r"votre deck contient (\d+) cartes? ou moins", condition):
                 check = f"deck_size_max:{match[1]}"
@@ -889,7 +889,7 @@ def _parse_spell(text: str, *, minion_timing: str = "") -> Spell | None:
         if text.rstrip(".") == "en invoque une copie":
             return Spell("copy_source_minion", 1)
     if match := re.fullmatch(
-        r"réduit de \((\d+)\) cristaux? le coût d'un(?:e)? (.+?) aléatoire de votre main\.?", text
+        r"réduit de \((\d+)\) crist(?:al|aux) le coût d'un(?:e)? (.+?) aléatoire de votre main\.?", text
     ):
         amount, category = match.groups()
         if category.startswith("sort ") and (school := _SPELL_SCHOOLS.get(category.removeprefix("sort "))):
@@ -898,8 +898,8 @@ def _parse_spell(text: str, *, minion_timing: str = "") -> Spell | None:
             return Spell("discount_filtered_hand", int(amount), token=f"tribe:{tribe}")
     if match := re.fullmatch(
         r"(?:vous obtenez|ajoute) (un|une|deux|trois|\d+) (.+?) aléatoires?"
-        r"(?: dans votre main)?(?:\. (?:(?:réduit (?:son|leur) coût de|son coût est réduit de) \((\d+)\) cristaux?"
-        r"|ils? coûte(?:nt)? \((\d+)\) cristaux? de moins))?\.?", text
+        r"(?: dans votre main)?(?:\. (?:(?:réduit (?:son|leur) coût de|son coût est réduit de) \((\d+)\) crist(?:al|aux)"
+        r"|ils? coûte(?:nt)? \((\d+)\) crist(?:al|aux) de moins))?\.?", text
     ):
         quantity, category, discount, cheaper = match.groups()
         spell_filter = re.fullmatch(r"sorts? (.+)", category)
@@ -919,8 +919,8 @@ def _parse_spell(text: str, *, minion_timing: str = "") -> Spell | None:
             count = int(quantity) if quantity.isdigit() else {"un": 1, "une": 1, "deux": 2, "trois": 3}[quantity]
             return Spell("generate_filtered_cards", count, token=pool, extra=int(discount or cheaper or 0))
     if match := re.fullmatch(
-        r"invoque un serviteur (?:coûtant \((\d+)\) cristaux? ou moins de votre deck|"
-        r"de votre deck coûtant \((\d+)\) cristaux? ou moins)\.?", text
+        r"invoque un serviteur (?:coûtant \((\d+)\) crist(?:al|aux) ou moins de votre deck|"
+        r"de votre deck coûtant \((\d+)\) crist(?:al|aux) ou moins)\.?", text
     ):
         return Spell("summon_from_deck", int(match[1] or match[2]))
     if minion_timing == "cri de guerre":
@@ -942,7 +942,7 @@ def _parse_spell(text: str, *, minion_timing: str = "") -> Spell | None:
             return Spell("buff_filtered_ally", int(attack), extra=int(health), token=" ".join(filter(None, filters)))
     if text.rstrip(".") == "détruit tous les serviteurs":
         return Spell("destroy_all", 0)
-    if match := re.fullmatch(r"vous piochez une carte\. elle coûte \((\d+)\) cristaux? de moins\.?", text):
+    if match := re.fullmatch(r"vous piochez une carte\. elle coûte \((\d+)\) crist(?:al|aux) de moins\.?", text):
         return Spell("draw_discounted", int(match[1]))
     if match := re.fullmatch(
         r"donne \+(\d+)/\+(\d+) à (?:chaque serviteur|tous les serviteurs) (?:dans|de) votre main\.?", text
@@ -960,7 +960,7 @@ def _parse_spell(text: str, *, minion_timing: str = "") -> Spell | None:
         return Spell("buff_and_grant_reborn", int(match[1]), "any_unit", extra=int(match[2]))
     text = re.sub(r"\|4\(([^,]+),[^)]+\)", r"\1", text)
     if match := re.fullmatch(
-        r"invoque (un|deux|trois|\d+) serviteurs? aléatoires? coûtant (\d+) cristaux?"
+        r"invoque (un|deux|trois|\d+) serviteurs? aléatoires? coûtant (\d+) crist(?:al|aux)"
         r"(?: de mana)?( et lui confère provocation)?\.?", text
     ):
         count, cost, grant = match.groups()
@@ -981,7 +981,7 @@ def _parse_spell(text: str, *, minion_timing: str = "") -> Spell | None:
                     for cost in amounts
                 ))
     if match := re.fullmatch(
-        r"(vous piochez .+?)\. (?:lui donne \+(\d+)/\+(\d+)|il coûte \((\d+)\) cristaux? de moins)\.?", text
+        r"(vous piochez .+?)\. (?:lui donne \+(\d+)/\+(\d+)|il coûte \((\d+)\) crist(?:al|aux) de moins)\.?", text
     ):
         draw = _parse_spell(match[1], minion_timing=minion_timing)
         if draw and draw.kind == "draw_matching_cards" and draw.amount == 1:
@@ -1108,7 +1108,7 @@ _COST_COUNTERS = {
     "pour chaque carte la pièce que vous avez en main": "coins_in_hand",
 }
 _COST_COUNTER_CLAUSE = re.compile(
-    r"(?:^|(?<=\.))[^\S\n]*coûte\s*\((\d+)\)\s*cristaux? de moins\s+("
+    r"(?:^|(?<=\.))[^\S\n]*coûte\s*\((\d+)\)\s*crist(?:al|aux) de moins\s+("
     + "|".join(re.escape(phrase).replace("'", "['’]") for phrase in _COST_COUNTERS)
     + r")[^\S\n]*(?:\.|(?=\n|$))", re.IGNORECASE | re.MULTILINE,
 )
@@ -1193,9 +1193,9 @@ def _catalog_card(card: Card) -> DuelCard:
         ):
             return DuelCard(card.name, card.cost, raw_text, card.attack or 0, card.health,
                             battlecry=Spell("scion_discover_rune", 0))
-        if card.id == "CATA_153" and text == (
+        if card.id == "CATA_153" and text.startswith(
             "colossal : +2, ruée, furie des vents cri de guerre : vous obtenez 2 serviteurs au coût égal "
-            "à l'atq de ce serviteur. passe leur coût à (1) cristaux."
+            "à l'atq de ce serviteur. passe leur coût à (1) cristal"
         ):
             return DuelCard(card.name, card.cost, raw_text, card.attack or 0, card.health,
                             keywords=keywords | {"RUSH", "WINDFURY"}, battlecry=Spell("alakir_attack_minions", 2),
@@ -1217,8 +1217,9 @@ def _catalog_card(card: Card) -> DuelCard:
         ):
             return DuelCard(card.name, card.cost, raw_text, card.attack or 0, card.health,
                             battlecry=Spell("qonzu_discover", 0))
-        if card.id == "BE_870" and text == (
-            "cri de guerre : découvre un sort au coût égal à l'atq de ce serviteur. le sort coûte (0) cristaux pendant ce tour."
+        if card.id == "BE_870" and re.fullmatch(
+            r"cri de guerre : découvre un sort au coût égal à l'atq de ce serviteur\. "
+            r"le sort coûte \(0\) crist(?:al|aux) pendant ce tour\.", text
         ):
             return DuelCard(card.name, card.cost, raw_text, card.attack or 0, card.health,
                             battlecry=Spell("madness_discover", 0))
@@ -1631,7 +1632,7 @@ def _catalog_card(card: Card) -> DuelCard:
                             keywords=keywords, starting_mana_jump=(int(mana[1]), 5, int(mana[2])))
         if card.id == "JAIL_509" and (discount := re.fullmatch(
             r"début de partie : les cartes excédentaires retournent dans votre main quand vous avez de la place\. "
-            r"elles coûtent \((\d+)\) cristaux? de moins\.", text
+            r"elles coûtent \((\d+)\) crist(?:al|aux) de moins\.", text
         )):
             return DuelCard(card.name, card.cost, raw_text, card.attack or 0, card.health,
                             keywords=keywords, overdraw_recovery_discount=int(discount[1]))
@@ -1668,7 +1669,7 @@ def _catalog_card(card: Card) -> DuelCard:
             return DuelCard(card.name, card.cost, raw_text, card.attack or 0, card.health,
                             keywords=keywords, battlecry=Spell("discover_dragon_if_holding", 0))
         if match := re.fullmatch(
-            r"camouflage coûte \((\d+)\) cristaux? de moins pour chaque fois où le héros ou l'héroïne adverse "
+            r"camouflage coûte \((\d+)\) crist(?:al|aux) de moins pour chaque fois où le héros ou l'héroïne adverse "
             r"a subi des dégâts pendant ce tour\.", text
         ):
             return DuelCard(card.name, card.cost, raw_text, card.attack or 0, card.health,
@@ -1689,7 +1690,7 @@ def _catalog_card(card: Card) -> DuelCard:
                             battlecry=Spell("discover_watfin_suspect", 1))
         if card.id in {"CORE_EDR_004", "CORE_EDR_004_2026"} and (raptor := re.fullmatch(
             r"cri de guerre\s*:\s*découvre une bête avec un sombre don\. "
-            r"parenté\s*:\s*elle coûte \((\d+)\) cristaux? de moins\.", text
+            r"parenté\s*:\s*elle coûte \((\d+)\) crist(?:al|aux) de moins\.", text
         )):
             return DuelCard(card.name, card.cost, raw_text, card.attack or 0, card.health, keywords=keywords,
                             battlecry=Spell("discover_beast_dark_gift", int(raptor[1])))
@@ -1784,7 +1785,7 @@ def _catalog_card(card: Card) -> DuelCard:
             normalized = re.sub(split_after_attack, "", normalized).rstrip()
         combo_discount = 0
         if discount := re.match(
-            r"coûte \((\d+)\)\s+cristaux? de moins pour chaque carte avec combo jouée pendant ce tour\.\s*",
+            r"coûte \((\d+)\)\s+crist(?:al|aux) de moins pour chaque carte avec combo jouée pendant ce tour\.\s*",
             normalized,
         ):
             combo_discount = int(discount[1])
@@ -1980,12 +1981,12 @@ def _catalog_card(card: Card) -> DuelCard:
         enemy_minion_discount = 0
         dormant_minion_discount = wounded_attack_bonus = enemy_turn_attack_bonus = end_turn_damage = 0
         if lines and (discount := re.fullmatch(
-            r"coûte \((\d+)\) cristaux? de moins pour chaque serviteur adverse\.?", lines[-1]
+            r"coûte \((\d+)\) crist(?:al|aux) de moins pour chaque serviteur adverse\.?", lines[-1]
         )):
             enemy_minion_discount = int(discount[1])
             lines.pop()
         if lines and (discount := re.fullmatch(
-            r"coûte \((\d+)\) cristaux? de moins si un serviteur est en sommeil\.?", lines[-1]
+            r"coûte \((\d+)\) crist(?:al|aux) de moins si un serviteur est en sommeil\.?", lines[-1]
         )):
             dormant_minion_discount = int(discount[1])
             lines.pop()
@@ -2056,7 +2057,7 @@ def _catalog_card(card: Card) -> DuelCard:
             board_triggers = (("discard_card", Spell("buff_source_minion", int(discard_trigger[1]),
                                                      extra=int(discard_trigger[2] or 0))),)
         if not board_triggers and (draw_trigger := re.fullmatch(
-            r"chaque fois que vous piochez une carte, réduit son coût de \((\d+)\) cristaux?\.?",
+            r"chaque fois que vous piochez une carte, réduit son coût de \((\d+)\) crist(?:al|aux)\.?",
             minion_text,
         )):
             drawn_card_cost_reduction = int(draw_trigger[1])
@@ -2073,7 +2074,7 @@ def _catalog_card(card: Card) -> DuelCard:
         ):
             board_triggers = (("draw_card", Spell("summon_draw_demon", 1)),)
         if not board_triggers and (draw_trigger := re.fullmatch(
-            r"chaque fois que votre adversaire pioche une carte, en ajoute une copie coûtant \((\d+)\) cristaux? dans votre main\.?",
+            r"chaque fois que votre adversaire pioche une carte, en ajoute une copie coûtant \((\d+)\) crist(?:al|aux) dans votre main\.?",
             minion_text,
         )):
             opponent_draw_copy_cost = int(draw_trigger[1])
@@ -2361,7 +2362,7 @@ def _catalog_card(card: Card) -> DuelCard:
             return DuelCard(card.name, card.cost, raw_text, effect="catalog_spell", condition="marginal",
                             spell=Spell("overflowing_horn", 3, token="duel_outcast_raptor"))
         if card.id == "CORE_YOP_001" and (match := re.fullmatch(
-            r"découvre une carte avec marginal\. votre prochaine carte avec marginal coûte \((\d+)\) cristaux de moins\.",
+            r"découvre une carte avec marginal\. votre prochaine carte avec marginal coûte \((\d+)\) crist(?:al|aux) de moins\.",
             text,
         )):
             return DuelCard(card.name, card.cost, raw_text, effect="catalog_spell",
@@ -2482,7 +2483,7 @@ def _catalog_card(card: Card) -> DuelCard:
                             spell=Spell("herald_sinestra_damage", int(combo[1]), "any_character"))
         if match := re.fullmatch(
             r"inflige (\d+) points? de dégâts à un serviteur\. la prochaine bête que vous jouez pendant ce tour "
-            r"coûte \((\d+)\) (?:cristaux?|\|4\(cristal,cristaux\)) de moins\.", text
+            r"coûte \((\d+)\) (?:crist(?:al|aux)|\|4\(cristal,cristaux\)) de moins\.", text
         ):
             return DuelCard(card.name, card.cost, raw_text, effect="catalog_spell",
                             spell=Spell("damage_and_discount_next_beast", int(match[1]), "any_unit",
@@ -2501,7 +2502,7 @@ def _catalog_card(card: Card) -> DuelCard:
                             spell=Spell("add_token_to_hand", 2, token="TLC_630t"))
         if match := re.fullmatch(
             r"inflige (\d+) points? de dégâts à un serviteur\. coûte \((\d+)\) "
-            r"(?:cristaux?|\|4\(cristal,cristaux\)) si vous avez découvert une carte pendant ce tour\.", text
+            r"(?:crist(?:al|aux)|\|4\(cristal,cristaux\)) si vous avez découvert une carte pendant ce tour\.", text
         ):
             return DuelCard(card.name, card.cost, raw_text, effect="catalog_spell",
                             spell=Spell("damage", int(match[1]), "any_unit"), cost_after_discover=int(match[2]))
@@ -2551,26 +2552,26 @@ def _catalog_card(card: Card) -> DuelCard:
                             spell=Spell("herald_azshara", 1))
         if match := re.fullmatch(
             r"vol de vie[.,]? inflige (\d+) points? de dégâts répartis de façon aléatoire entre les adversaires\. "
-            r"invoque un serviteur à (\d+) cristaux?\.?", text
+            r"invoque un serviteur à (\d+) crist(?:al|aux)\.?", text
         ):
             damage, cost = map(int, match.groups())
             return DuelCard(card.name, card.cost, raw_text, effect="catalog_spell",
                             spell=Spell("split_lifesteal_summon", damage, extra=cost))
         if match := re.fullmatch(
             r"inflige (\d+) points? de dégâts à chaque serviteur deux fois\. si votre deck contient (\d+) cartes ou plus, "
-            r"coûte \((\d+)\) (?:cristaux?|\|4\(cristal,cristaux\)) de moins\.?", text
+            r"coûte \((\d+)\) (?:crist(?:al|aux)|\|4\(cristal,cristaux\)) de moins\.?", text
         ):
             damage, minimum, discount = map(int, match.groups())
             return DuelCard(card.name, card.cost, raw_text, effect="catalog_spell",
                             spell=Spell("double_all_units", damage), deck_discount_at=minimum, deck_discount=discount)
         if match := re.fullmatch(
             r"inflige (\d+) points? de dégâts\. si vous avez en main un serviteur coûtant \((\d+)\) "
-            r"(?:cristaux?|\|4\(cristal,cristaux\)) ou plus, vous piochez un serviteur\.?", text
+            r"(?:crist(?:al|aux)|\|4\(cristal,cristaux\)) ou plus, vous piochez un serviteur\.?", text
         ):
             spell = Spell("damage_if_large_minion_draw", int(match[1]), "any_character", extra=int(match[2]))
             return DuelCard(card.name, card.cost, raw_text, effect="catalog_spell", spell=spell)
         if match := re.fullmatch(
-            r"(.+?)\s+coûte \((\d+)\) (?:cristaux?|\|4\(cristal,cristaux\)) de moins pour chaque "
+            r"(.+?)\s+coûte \((\d+)\) (?:crist(?:al|aux)|\|4\(cristal,cristaux\)) de moins pour chaque "
             r"(carte dans votre main|serviteur que votre adversaire contrôle)\.?", text
         ):
             base, reduction, factor = match.groups()

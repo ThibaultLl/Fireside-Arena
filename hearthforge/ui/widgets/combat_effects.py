@@ -23,6 +23,7 @@ class CombatEffects(QObject):
         self.items = []
         self.after = None
         self.sounds = {}
+        self.flights: dict[QVariantAnimation, object] = {}
 
     def _sound(self, cue: str) -> None:
         sound = self.sounds.get(cue)
@@ -46,9 +47,44 @@ class CombatEffects(QObject):
         for item in self.items:
             self.scene.removeItem(item)
         self.items.clear()
+        for animation, item in tuple(self.flights.items()):
+            animation.stop()
+            self.scene.removeItem(item)
+            animation.deleteLater()
+        self.flights.clear()
         if self.after is not None:
             after, self.after = self.after, None
             after()
+
+    def fly_card(self, image: QPixmap, origin: QPointF, destination: QPointF) -> None:
+        if image.isNull():
+            return
+        item = self.scene.addPixmap(image)
+        item.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        item.setOffset(-image.width() / 2, -image.height() / 2)
+        item.setPos(origin)
+        item.setScale(.42)
+        item.setZValue(120)
+        animation = QVariantAnimation(self)
+        animation.setStartValue(0.0)
+        animation.setEndValue(1.0)
+        animation.setDuration(470)
+
+        def frame(progress: float) -> None:
+            eased = progress * progress * (3 - 2 * progress)
+            item.setPos(origin + (destination - origin) * eased)
+            item.setScale(.42 + .48 * eased)
+
+        animation.valueChanged.connect(frame)
+        animation.finished.connect(lambda: self._finish_flight(animation))
+        self.flights[animation] = item
+        animation.start()
+
+    def _finish_flight(self, animation: QVariantAnimation) -> None:
+        item = self.flights.pop(animation, None)
+        if item is not None:
+            self.scene.removeItem(item)
+        animation.deleteLater()
 
     def _pixmap(self, sprite: Sprite, z: int):
         item = self.scene.addPixmap(sprite.image)

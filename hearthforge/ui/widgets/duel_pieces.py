@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QAbstractButton
 from hearthforge.core.card_effects import CARDS, CLASS_POWERS, POWERS
 from hearthforge.core.database import art_file
 from hearthforge.ui.widgets.card_details import detail_tooltip
+from hearthforge.ui.widgets.card_widget import trim_card_art
 
 GOLD = "#e3b15b"
 CREAM = "#f4e3bf"
@@ -90,19 +91,43 @@ def disc(painter: QPainter, x: float, y: float, value: str, fill: str, border: s
 
 def portrait(
     painter: QPainter, rect: QRectF, key: str, border: str, *, oval: bool = False,
-    width: float = 2,
+    arch: bool = False, width: float = 2,
 ) -> None:
     card_id, category = ART.get(key, (key, "unit"))
     path = QPainterPath()
     if oval:
         path.addEllipse(rect)
+    elif arch:
+        path.moveTo(rect.left(), rect.bottom())
+        path.lineTo(rect.left(), rect.top() + rect.height() * .42)
+        path.cubicTo(rect.left(), rect.top() + rect.height() * .23,
+                     rect.center().x() - rect.width() * .18, rect.top() + rect.height() * .08,
+                     rect.center().x(), rect.top())
+        path.cubicTo(rect.center().x() + rect.width() * .18, rect.top() + rect.height() * .08,
+                     rect.right(), rect.top() + rect.height() * .23,
+                     rect.right(), rect.top() + rect.height() * .42)
+        path.lineTo(rect.right(), rect.bottom())
+        path.closeSubpath()
     else:
         path.addRoundedRect(rect, 7, 7)
     painter.save()
     painter.setClipPath(path)
     painter.fillRect(rect, QColor("#24383b"))
-    file = art_file(card_id)
-    art = _load_art(str(file)) if file.is_file() else QPixmap()
+    if key == "duel_coin":
+        coin = QRectF(rect.center().x() - rect.width() * .34, rect.center().y() - rect.height() * .34,
+                      rect.width() * .68, rect.height() * .68)
+        painter.setBrush(QColor("#d49a37"))
+        painter.setPen(QPen(QColor("#ffe7a0"), max(1.5, width)))
+        painter.drawEllipse(coin)
+        painter.setBrush(QColor("#176da3"))
+        painter.setPen(QPen(QColor("#84d9ff"), max(1.2, width * .7)))
+        painter.drawEllipse(coin.adjusted(coin.width() * .2, coin.height() * .2,
+                                          -coin.width() * .2, -coin.height() * .2))
+        lettering(painter, coin, "1", max(14, int(rect.height() * .38)), "#fff1c2", serif=True)
+        art = QPixmap()
+    else:
+        file = art_file(card_id)
+        art = _load_art(str(file)) if file.is_file() else QPixmap()
     if not art.isNull():
         x, y, w, h = CROPS[category]
         source = QRectF(x * art.width(), y * art.height(), w * art.width(), h * art.height())
@@ -116,7 +141,14 @@ def portrait(
             source.adjust(0, (source.height() - crop) / 2, 0, -(source.height() - crop) / 2)
         painter.drawPixmap(rect, art, source)
     else:
-        lettering(painter, rect, CARDS[key].name[:1] if key in CARDS else key[:1], 29, GOLD, serif=True)
+        if key != "duel_coin":
+            # A consistent illustrated fallback for generated cards without catalogue art.
+            painter.setBrush(QColor("#30485a"))
+            painter.setPen(QPen(QColor("#c59652"), 2))
+            painter.drawEllipse(rect.adjusted(rect.width() * .18, rect.height() * .14,
+                                              -rect.width() * .18, -rect.height() * .14))
+            lettering(painter, rect, CARDS[key].name[:1] if key in CARDS else key[:1],
+                      max(20, int(rect.height() * .42)), GOLD, serif=True)
     painter.restore()
     painter.setBrush(Qt.BrushStyle.NoBrush)
     painter.setPen(QPen(QColor(border), width))
@@ -161,7 +193,10 @@ class HandCard(QAbstractButton):
         self.setAccessibleName(f"{card.name}, {stats}")
         description = f"Temporaire · {card.description}" if card.temporary else card.description
         self.setToolTip(detail_tooltip(card.name, stats, description))
-        self.setFixedSize(126, 158)
+        self.art = trim_card_art(_load_art(str(art_file(card_id))))
+        if self.art.isNull() and card.art_id:
+            self.art = trim_card_art(_load_art(str(art_file(card.art_id))))
+        self.setFixedSize(114, 156)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
@@ -170,11 +205,15 @@ class HandCard(QAbstractButton):
     def event(self, event):
         handled = super().event(event)
         proxy = self.graphicsProxyWidget()
-        if proxy is not None and event.type() in (QEvent.Type.Enter, QEvent.Type.Leave,
-                                                   QEvent.Type.FocusIn, QEvent.Type.FocusOut):
-            expanded = self.isEnabled() and (self.underMouse() or self.hasFocus())
+        hover_events = (QEvent.Type.Enter, QEvent.Type.Leave,
+                        QEvent.Type.HoverEnter, QEvent.Type.HoverLeave)
+        if proxy is not None and self.property("handHoverEnabled") and event.type() in hover_events:
+            expanded = event.type() in (QEvent.Type.Enter, QEvent.Type.HoverEnter)
+            base_scale = proxy.data(5) or .76
+            hover_scale = proxy.data(6) or 1.12
             proxy.setZValue(100 if expanded else proxy.data(0))
-            proxy.setScale(1.13 if expanded else .95)
+            proxy.setScale(hover_scale if expanded else base_scale)
+            proxy.setRotation(0 if expanded else (proxy.data(4) or 0))
             self.update()
         return handled
 
@@ -182,6 +221,16 @@ class HandCard(QAbstractButton):
         card = self.card
         painter = QPainter(self)
         painter.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+        if not self.art.isNull():
+            painter.setOpacity(1 if self.isEnabled() else .92)
+            card_rect = QRectF(0, 0, self.width(), self.height())
+            painter.drawPixmap(card_rect, self.art, self.art.rect())
+            painter.setOpacity(1)
+            if self.isChecked():
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.setPen(QPen(QColor("#ffd66f"), 4))
+                painter.drawRoundedRect(card_rect.adjusted(2, 2, -2, -2), 13, 13)
+            return
         frame = QRectF(3, 5, 120, 147)
         if not self.isEnabled():
             painter.setOpacity(.76)
@@ -244,6 +293,31 @@ class UnitToken(QAbstractButton):
         self.setAccessibleName(label)
         card = self.card
         description = "Réduit au silence" if unit.get("silenced") else card.description
+        if not unit.get("silenced"):
+            keyword_details = {
+                "TAUNT": "Provocation · les adversaires doivent attaquer ce serviteur avant les autres.",
+                "DIVINE_SHIELD": "Bouclier divin · annule la prochaine source de dégâts.",
+                "STEALTH": "Camouflage · ne peut pas être ciblé par les attaques tant qu’il n’a pas attaqué.",
+                "REBORN": "Réincarnation · revient une fois avec 1 PV.",
+                "RUSH": "Ruée · peut attaquer les serviteurs dès son arrivée.",
+                "CHARGE": "Charge · peut attaquer dès son arrivée.",
+                "WINDFURY": "Furie des vents · peut attaquer deux fois par tour.",
+                "LIFESTEAL": "Vol de vie · rend autant de PV que les dégâts infligés.",
+                "POISONOUS": "Toxicité · détruit tout serviteur blessé par cette carte.",
+                "VENOMOUS": "Toxicité · détruit tout serviteur blessé par cette carte.",
+                "DEATHRATTLE": "Râle d’agonie · effet déclenché quand ce serviteur meurt.",
+                "BATTLECRY": "Cri de guerre · effet déclenché quand ce serviteur est joué depuis la main.",
+            }
+            lines = [description] if description else []
+            if card.battlecry and "Cri de guerre" not in description:
+                lines.append("Cri de guerre · se déclenche lorsque cette carte est jouée depuis la main.")
+            if card.deathrattle and "Râle d’agonie" not in description:
+                lines.append("Râle d’agonie · se déclenche lorsque ce serviteur meurt.")
+            lines.extend(text for keyword, text in keyword_details.items()
+                         if keyword in card.keywords and text not in lines)
+            if card.rewinds:
+                lines.append("Rembobinage · après l’action, tu peux revenir à l’état précédent et la rejouer.")
+            description = "\n".join(lines)
         self.setToolTip(detail_tooltip(card.name, f"{unit['attack']} ATQ / {unit['health']} PV", description))
         self.setFixedSize(96, 116)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)

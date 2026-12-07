@@ -618,6 +618,7 @@ class DuelEngine:
             return
         if self.choice is not None and kind != "choose":
             raise ValueError("Termine la Découverte avant de reprendre ton tour.")
+        self._visual_events = []
         motion = None
         rewind_snapshot = self.pending_rewind if continuing_discovery else None
         if kind == "play":
@@ -633,6 +634,7 @@ class DuelEngine:
                                   if key not in {"rng", "cards", "pending_rewind"}})
                 rewind_snapshot = (dict(intent), state, self.cards.copy(), count)
             played_key = hand[slot]
+            self._visual_events.append({"kind": "play", "actor": actor, "card": played_key})
             motion = self._play(actor, intent.get("index"), intent.get("target"),
                                 intent.get("position"), intent.get("option"), rewound=rewinds_left is not None,
                                 rewind_echoes=count if keeps_outcomes else 0)
@@ -744,6 +746,9 @@ class DuelEngine:
                     self.choice = DiscoverChoice(actor, slots)
             else:
                 self.choice = DiscoverChoice(actor, (), offered_cards=options)
+        if self._visual_events:
+            motion = {**(motion or {"actor": actor}), "visual_events": self._visual_events}
+        self._visual_events = None
         self.motion = motion
         self.revision += 1
         self.pending_rewind = rewind_snapshot if self.winner is None else None
@@ -1679,6 +1684,9 @@ class DuelEngine:
                 return self._draw(player)
         else:
             player.hand.append(drawn)
+            events = getattr(self, "_visual_events", None)
+            if events is not None:
+                events.append({"kind": "draw", "actor": self.players.index(player), "card": drawn})
             return len(player.hand) - 1
         return None
 
@@ -1705,6 +1713,10 @@ class DuelEngine:
                     or len(opponent.hand) >= self.hand_limit):
                 continue
             opponent.hand.append(self._variant(drawn, cost=copy_cost))
+            events = getattr(self, "_visual_events", None)
+            if events is not None:
+                events.append({"kind": "draw", "actor": self.players.index(opponent),
+                               "card": opponent.hand[-1]})
 
     def _return_overdrawn_cards(self) -> None:
         for player in self.players:
@@ -6604,6 +6616,16 @@ class DuelEngine:
         return value
 
     def visible_to(self, viewer: int) -> dict:
+        motion = self.motion
+        if motion and motion.get("visual_events"):
+            events = [
+                ({key: value for key, value in event.items() if key != "card"}
+                 if (event["kind"] == "draw" and event["actor"] != viewer)
+                 or (event["kind"] == "play" and event["actor"] != viewer and event.get("card")
+                     and self.cards[event["card"]].effect == "secret") else event.copy())
+                for event in motion["visual_events"]
+            ]
+            motion = {**motion, "visual_events": events}
         return {
             "viewer": viewer, "active": self.active, "turn": self.turn,
             "hearthstone": self.hearthstone,
@@ -6633,7 +6655,7 @@ class DuelEngine:
             "choice_targets": [CTHUN_ABILITIES[slot][1].targets for slot in self.choice.cthun_options]
             if self.choice and self.choice.actor == viewer else [],
             "history": self.history[-15:],
-            "motion": self.motion,
+            "motion": motion,
             "players": [
                 {
                     "name": player.name, "resolve": player.resolve, "energy": player.energy,

@@ -1,5 +1,6 @@
 """Décor peint par Qt pour le plateau de Fireside Arena."""
 
+from pathlib import Path
 from random import Random
 
 from PySide6.QtCore import QPointF, QRectF, Qt
@@ -10,6 +11,7 @@ from PySide6.QtGui import (
 from hearthforge.ui.widgets.duel_pieces import panel
 
 WIDTH, HEIGHT = 1100, 760
+STANDARD_WIDTH, STANDARD_HEIGHT = 1920, 1080
 CENTER = 552
 LOWER_FIELD = QRectF(CENTER - 385, 349, 770, 158)
 
@@ -227,3 +229,16 @@ def make_backdrop() -> QPixmap:
     panel(painter, strip, _gradient(strip, "#432c33", "#2c2533", "#3d2932"), "#a67653", 13, 2)
     painter.end()
     return backdrop
+
+
+def make_standard_backdrop() -> QPixmap:
+    image_path = Path(__file__).resolve().parents[1] / "assets" / "standard-board.jpg"
+    source = QPixmap(str(image_path))
+    if source.isNull():
+        source = QPixmap(STANDARD_WIDTH, STANDARD_HEIGHT)
+        source.fill(QColor("#281c24"))
+        return source
+    return source.scaled(
+        STANDARD_WIDTH, STANDARD_HEIGHT, Qt.AspectRatioMode.IgnoreAspectRatio,
+        Qt.TransformationMode.SmoothTransformation,
+    )
