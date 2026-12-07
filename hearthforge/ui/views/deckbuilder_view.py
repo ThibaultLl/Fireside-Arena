@@ -93,10 +93,6 @@ class PageTurnZone(QPushButton):
         else:
             self.unsetCursor()
 
-def _playable(card: Card) -> bool:
-    return card.type in {"MINION", "SPELL", "WEAPON", "LOCATION"} or (card.type == "HERO" and card.cost > 0)
-
-
 class DeckbuilderView(QWidget):
     def __init__(self, database: Database) -> None:
         super().__init__()
@@ -660,9 +656,7 @@ class DeckbuilderView(QWidget):
     def reload_collection(self) -> None:
         _card_has_art.cache_clear()
         self._refresh_saved()
-        self.cards = {
-            card.id: card for card in self.db.all_cards().values() if _playable(card)
-        }
+        self.cards = {card.id: card for card in self.db.search_cards()}
         grouped: dict[str, list[Card]] = defaultdict(list)
         self.group_for_card = {}
         for card in self.cards.values():

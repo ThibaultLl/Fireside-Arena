@@ -16,17 +16,20 @@ import httpx
 from PySide6.QtCore import QObject, Signal
 
 from hearthforge.core.database import (
-    ART_DIR, DATA_DIR, Database, art_file, card_back_file,
+    ART_DIR, BUNDLED_ART_FILES, DATA_DIR, NON_CONSTRUCTED_CARD_SETS, Database, art_file, card_back_file,
     ensure_dirs, hero_art_file,
 )
+from hearthforge.core.models import STANDARD_SETS
 
-JSON_URL = "https://api.hearthstonejson.com/v1/latest/frFR/cards.collectible.json"
+JSON_URL = "https://api.hearthstonejson.com/v1/latest/frFR/cards.json"
 IMAGE_URL = "https://art.hearthstonejson.com/v1/render/latest/frFR/512x/{card_id}.png"
 HERO_IMAGE_URL = "https://art.hearthstonejson.com/v1/512x/{card_id}.jpg"
 CARD_BACKS_URL = "https://raw.githubusercontent.com/Zero-to-Heroes/hs-reference-data/master/src/card-backs.json"
 CARD_BACK_IMAGE_URL = "https://d15f34w2p8l1cc.cloudfront.net/hearthstone/card-backs/{slug}.png"
 CARD_BACK_WIKI_API = "https://hearthstone.wiki.gg/api.php"
-MAX_PARALLEL_RENDERS = 15
+MAX_PARALLEL_RENDERS = 5
+MAX_PARALLEL_HERO_PORTRAITS = 4
+MAX_PARALLEL_CARD_BACKS = 2
 _PLAYABLE = {"MINION", "SPELL", "WEAPON", "HERO", "LOCATION"}
 
 
@@ -51,8 +54,17 @@ def _row_from_api(raw: dict) -> dict | None:
     if card_type not in _PLAYABLE:
         return None
     card_id = raw.get("id")
+    if not isinstance(card_id, str):
+        return None
+    card_set = raw.get("set") or ""
+    # Keep collectible definitions and Standard tokens used by the game engine;
+    # alternate hero portraits remain available to the hero selection screen.
+    if card_set not in STANDARD_SETS and card_set != "HERO_SKINS":
+        return None
+    if card_set in NON_CONSTRUCTED_CARD_SETS or card_id.startswith("BG"):
+        return None
     name = raw.get("name")
-    if not isinstance(card_id, str) or not re.fullmatch(r"[A-Za-z0-9_]+", card_id) or not name:
+    if not re.fullmatch(r"[A-Za-z0-9_]+", card_id) or not name:
         return None
     health = raw.get("health")
     if health is None and card_type in {"WEAPON", "LOCATION"}:
@@ -72,11 +84,12 @@ def _row_from_api(raw: dict) -> dict | None:
         "rarity": raw.get("rarity") or "FREE",
         "text": raw.get("text") or "",
         "mechanics": json.dumps(list(mechanics), ensure_ascii=False),
-        "card_set": raw.get("set") or "",
+        "card_set": card_set,
         "classes": json.dumps(list(classes), ensure_ascii=False),
         "spell_school": raw.get("spellSchool") or "",
         "minion_types": json.dumps(races, ensure_ascii=False),
         "rune_cost": json.dumps(raw.get("runeCost") or {}),
+        "collectible": 1 if raw.get("collectible") is True else 0,
     }
 
 
@@ -119,14 +132,33 @@ class CardSync(QObject):
             last,
         )
 
+    def clear_imported_data(self) -> int:
+        """Remove synchronized catalog and downloaded artwork, preserving player data."""
+        if self.running:
+            raise RuntimeError("Arrête la synchronisation avant de nettoyer les données importées.")
+        removed = self.db.clear_synced_catalog()
+        if ART_DIR.exists():
+            for path in ART_DIR.rglob("*"):
+                if path.is_file() and path.name not in BUNDLED_ART_FILES:
+                    path.unlink(missing_ok=True)
+            for path in sorted(ART_DIR.rglob("*"), key=lambda item: len(item.parts), reverse=True):
+                if path.is_dir() and not path.is_symlink():
+                    with suppress(OSError):
+                        path.rmdir()
+        (DATA_DIR / "card-backs.json").unlink(missing_ok=True)
+        (DATA_DIR / "sync.log").write_text("", encoding="utf-8")
+        ensure_dirs()
+        return removed
+
     async def _run(self) -> None:
-        self.progress.emit(0, "cards.collectible.json", "Téléchargement")
-        self.counts.emit("cards.collectible.json", 0, 1, "Rendus 512x", 0, 0)
+        self.progress.emit(0, "cards.json", "Téléchargement")
+        self.counts.emit("cards.json", 0, 1, "Rendus 512x", 0, 0)
         try:
             ensure_dirs()
             with (DATA_DIR / "sync.log").open("a", encoding="utf-8") as journal:
                 async with httpx.AsyncClient(
                     timeout=httpx.Timeout(30.0, connect=10.0),
+                    limits=httpx.Limits(max_connections=8, max_keepalive_connections=4),
                     follow_redirects=True,
                     headers={"User-Agent": "HearthForge/1.0"},
                 ) as client:
@@ -161,6 +193,15 @@ class CardSync(QObject):
         if not rows:
             raise ValueError("Le catalogue ne contient aucune carte jouable.")
         self.db.upsert_cards(rows)
+        stale = self.db.remove_cards_missing_from_sync([row["id"] for row in rows])
+        if stale:
+            self.log_line.emit(f"{stale} ancienne(s) entrée(s) absente(s) de la source retirée(s).")
+        outdated = self.db.remove_non_standard_cards()
+        if outdated:
+            self.log_line.emit(f"{outdated} carte(s) hors Standard retirée(s) du catalogue.")
+        removed = self.db.remove_non_constructed_cards()
+        if removed:
+            self.log_line.emit(f"{removed} carte(s) de modes non concernés retirée(s) du catalogue construit.")
         starter_decks, pending_decks = self.db.install_starter_decks()
         if starter_decks:
             self.log_line.emit(f"{starter_decks} deck(s) de classe ajouté(s) depuis le pack de départ.")
@@ -180,14 +221,20 @@ class CardSync(QObject):
         await self._download_card_backs(client, journal)
 
         pending = []
-        for card_id in dict.fromkeys(row["id"] for row in rows):
-            path = art_file(card_id)
+        for row in rows:
+            # HERO portraits are downloaded above; the full-card render
+            # endpoint does not serve these IDs.
+            if row["type"] == "HERO":
+                continue
+            render_id = row["id"].removeprefix("CORE_")
+            path = art_file(render_id)
             if not path.is_file() or path.stat().st_size == 0:
-                pending.append(card_id)
+                pending.append(render_id)
+        pending = list(dict.fromkeys(pending))
 
         total = len(pending)
         done = unavailable = failed = 0
-        self.counts.emit("cards.collectible.json", 1, 1, "Rendus 512x", 0, total)
+        self.counts.emit("cards.json", 1, 1, "Rendus 512x", 0, total)
 
         async def fetch_one(card_id: str) -> None:
             nonlocal done, unavailable, failed
@@ -212,7 +259,7 @@ class CardSync(QObject):
 
             self._log(journal, status, relative_path, size)
             done += 1
-            self.counts.emit("cards.collectible.json", 1, 1, "Rendus 512x", done, total)
+            self.counts.emit("cards.json", 1, 1, "Rendus 512x", done, total)
             self.progress.emit(int(done * 100 / total), "Rendus 512x", relative_path)
 
         # qasync schedules each task through a Qt timer. Keep the task count
@@ -234,7 +281,7 @@ class CardSync(QObject):
         return unavailable, failed
 
     async def _download_hero_portraits(self, client: httpx.AsyncClient, journal: TextIO, hero_ids: list[str]) -> None:
-        semaphore = asyncio.Semaphore(MAX_PARALLEL_RENDERS)
+        hero_ids = list(dict.fromkeys(hero_ids))
 
         async def fetch(card_id: str) -> None:
             path = hero_art_file(card_id)
@@ -242,8 +289,7 @@ class CardSync(QObject):
                 return
             url = HERO_IMAGE_URL.format(card_id=card_id)
             try:
-                async with semaphore:
-                    response = await client.get(url)
+                response = await client.get(url)
                 if response.status_code == 200 and response.content[:3] == b"\xff\xd8\xff":
                     _save_render(path, response.content)
                     status = "200"
@@ -253,7 +299,14 @@ class CardSync(QObject):
             except httpx.HTTPError as exc:
                 self._log(journal, f"ERR · {type(exc).__name__}", httpx.URL(url).path, 0)
 
-        await asyncio.gather(*(fetch(key) for key in hero_ids))
+        remaining = iter(hero_ids)
+
+        async def worker() -> None:
+            for card_id in remaining:
+                await fetch(card_id)
+
+        workers = [asyncio.create_task(worker()) for _ in range(min(len(hero_ids), MAX_PARALLEL_HERO_PORTRAITS))]
+        await asyncio.gather(*workers)
 
     async def _download_card_backs(self, client: httpx.AsyncClient, journal: TextIO) -> None:
         try:
@@ -271,8 +324,6 @@ class CardSync(QObject):
             return
 
         # Keep the wiki lookup and image hosts below their request rate limits.
-        semaphore = asyncio.Semaphore(3)
-
         async def fetch(entry: dict) -> None:
             back_id, name = entry.get("id"), entry.get("name")
             if not isinstance(back_id, int) or not isinstance(name, str):
@@ -291,11 +342,10 @@ class CardSync(QObject):
             urls = []
             for attempt in range(3):
                 try:
-                    async with semaphore:
-                        lookup = await client.get(CARD_BACK_WIKI_API, params={
-                            "action": "query", "titles": f"File:CardBack{back_id}.png",
-                            "prop": "imageinfo", "iiprop": "url", "format": "json",
-                        })
+                    lookup = await client.get(CARD_BACK_WIKI_API, params={
+                        "action": "query", "titles": f"File:CardBack{back_id}.png",
+                        "prop": "imageinfo", "iiprop": "url", "format": "json",
+                    })
                     if lookup.status_code == 200:
                         pages = lookup.json().get("query", {}).get("pages", {})
                         urls.extend(
@@ -319,8 +369,7 @@ class CardSync(QObject):
             status, logged_path, size = "404", "", 0
             for url in urls:
                 try:
-                    async with semaphore:
-                        image = await client.get(url)
+                    image = await client.get(url)
                     status, logged_path, size = str(image.status_code), image.url.path, len(image.content)
                     if image.status_code == 200 and image.content.startswith(b"\x89PNG\r\n\x1a\n"):
                         _save_render(path, image.content)
@@ -329,7 +378,17 @@ class CardSync(QObject):
                     status, logged_path = f"ERR · {type(exc).__name__}", httpx.URL(url).path
             self._log(journal, status, logged_path, size)
 
-        await asyncio.gather(*(fetch(entry) for entry in entries))
+        # Never schedule one asyncio/qasync task per card back: Windows maps
+        # these waits to USER timer objects and the full catalogue can exhaust
+        # that quota. A small fixed worker pool keeps timer usage bounded.
+        remaining = iter(entries)
+
+        async def worker() -> None:
+            for entry in remaining:
+                await fetch(entry)
+
+        workers = [asyncio.create_task(worker()) for _ in range(min(len(entries), MAX_PARALLEL_CARD_BACKS))]
+        await asyncio.gather(*workers)
 
     def _log(self, journal: TextIO, status: str, path: str, size: int) -> None:
         clock = datetime.now().strftime("%H:%M:%S")

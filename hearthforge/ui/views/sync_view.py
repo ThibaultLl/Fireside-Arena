@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QMessageBox,
     QScrollArea,
     QVBoxLayout,
     QWidget,
@@ -109,6 +110,12 @@ class SyncView(QScrollArea):
         self.start_button = QPushButton("Lancer la synchronisation")
         self.start_button.clicked.connect(self.start)
         header.addWidget(self.start_button, 1, 1)
+        self.clean_button = QPushButton("Nettoyer les données importées")
+        self.clean_button.setToolTip(
+            "Efface le catalogue et les images synchronisées. Vos decks, réglages et parties restent conservés."
+        )
+        self.clean_button.clicked.connect(self.clean_imported_data)
+        header.addWidget(self.clean_button, 2, 1)
         content.addLayout(header)
 
         self.phase = _label("Inactif", "phase")
@@ -121,7 +128,7 @@ class SyncView(QScrollArea):
         self.bar.setValue(0)
         content.addWidget(self.bar)
         stages = QHBoxLayout()
-        self.json_count = _label("cards.collectible.json · 0/1")
+        self.json_count = _label("cards.json · 0/1")
         self.render_count = _label("Rendus 512x · 0/0")
         stages.addWidget(self.json_count, 1)
         stages.addWidget(self.render_count, 1)
@@ -167,7 +174,35 @@ class SyncView(QScrollArea):
         if self.sync.running:
             return
         self.start_button.setEnabled(False)
+        self.clean_button.setEnabled(False)
         self.sync.start()
+
+    def clean_imported_data(self) -> None:
+        if self.sync.running:
+            return
+        answer = QMessageBox.question(
+            self,
+            "Nettoyer les données synchronisées",
+            "Le catalogue, les illustrations téléchargées, les dos de cartes en cache et le journal de synchro "
+            "seront effacés. Vos decks, réglages et historique de parties seront conservés. "
+            "Lancez une nouvelle synchronisation ensuite. Continuer ?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            count = self.sync.clear_imported_data()
+        except (OSError, RuntimeError) as exc:
+            QMessageBox.critical(self, "Nettoyage impossible", str(exc))
+            return
+        self.log.clear()
+        self.bar.setValue(0)
+        self.phase.setText("Données synchronisées nettoyées")
+        self.detail.setText(f"{count:,} entrée(s) de carte supprimée(s). Lancez une synchronisation.".replace(",", " "))
+        self.json_count.setText("cards.json · 0/1")
+        self.render_count.setText("Rendus 512x · 0/0")
+        self.sync.emit_stats()
 
     def _set_auto_sync(self, enabled: bool) -> None:
         self.db.set_setting("auto_sync", "1" if enabled else "0")
@@ -188,6 +223,7 @@ class SyncView(QScrollArea):
 
     def _finished(self) -> None:
         self.start_button.setEnabled(True)
+        self.clean_button.setEnabled(True)
 
     def _failed(self, message: str) -> None:
         self.phase.setText("Échec de la synchronisation")

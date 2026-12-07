@@ -7,7 +7,9 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
-from hearthforge.core.models import Card, Deck, loads_list
+from hearthforge.core.models import (
+    Card, Deck, STANDARD_SET_RECENCY, STANDARD_SETS, is_standard_set, loads_list,
+)
 
 PACKAGE_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = PACKAGE_ROOT / "data"
@@ -15,6 +17,14 @@ ART_DIR = DATA_DIR / "cards_art"
 HERO_ART_DIR = ART_DIR / "heroes"
 CARD_BACK_DIR = ART_DIR / "card_backs"
 DB_PATH = DATA_DIR / "hearthforge.db"
+NON_CONSTRUCTED_CARD_SETS = {"BATTLEGROUNDS", "LETTUCE", "TB", "CREDITS"}
+BUNDLED_ART_FILES = frozenset({
+    "CATA_154t.png", "CATA_154t1.png", "CATA_158t.png", "CATA_190t14.png", "CATA_210t.png",
+    "EX1_110t.png", "EX1_116t.png", "EX1_383t.png", "FP1_012t.png", "GAME_005.png",
+    "ICC_019t.png", "JAIL_511t.png", "REV_012t.png", "REV_314t.png", "REV_375t.png",
+    "TIME_610t2.png", "TLC_468t1.png", "TLC_468t2.png", "UNG_028t.png", "UNG_067t1.png",
+    "UNG_809t1.png", "UNG_829t1.png", "UNG_934t1.png", "UNG_954t1.png",
+})
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS cards (
@@ -32,7 +42,8 @@ CREATE TABLE IF NOT EXISTS cards (
     classes TEXT,
     spell_school TEXT,
     minion_types TEXT,
-    rune_cost TEXT
+    rune_cost TEXT,
+    collectible INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS decks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -100,6 +111,8 @@ class Database:
                 self._conn.execute("ALTER TABLE cards ADD COLUMN minion_types TEXT")
             if "rune_cost" not in columns:
                 self._conn.execute("ALTER TABLE cards ADD COLUMN rune_cost TEXT")
+            if "collectible" not in columns:
+                self._conn.execute("ALTER TABLE cards ADD COLUMN collectible INTEGER NOT NULL DEFAULT 0")
             self._conn.commit()
         self._conn.row_factory = sqlite3.Row
 
@@ -114,10 +127,10 @@ class Database:
                 """
                 INSERT INTO cards (
                     id, name, card_class, cost, attack, health, type, rarity,
-                    text, mechanics, card_set, classes, spell_school, minion_types, rune_cost
+                    text, mechanics, card_set, classes, spell_school, minion_types, rune_cost, collectible
                 ) VALUES (
                     :id, :name, :card_class, :cost, :attack, :health, :type, :rarity,
-                    :text, :mechanics, :card_set, :classes, :spell_school, :minion_types, :rune_cost
+                    :text, :mechanics, :card_set, :classes, :spell_school, :minion_types, :rune_cost, :collectible
                 )
                 ON CONFLICT(id) DO UPDATE SET
                     name = excluded.name,
@@ -133,20 +146,60 @@ class Database:
                     classes = excluded.classes,
                     spell_school = excluded.spell_school,
                     minion_types = excluded.minion_types,
-                    rune_cost = coalesce(excluded.rune_cost, cards.rune_cost)
+                    rune_cost = coalesce(excluded.rune_cost, cards.rune_cost),
+                    collectible = excluded.collectible
                 """,
-                ({"spell_school": None, "minion_types": None, "rune_cost": None, **row} for row in rows),
+                ({"spell_school": None, "minion_types": None, "rune_cost": None,
+                  "collectible": 0, **row} for row in rows),
             )
 
     def card_count(self) -> int:
-        row = self._conn.execute("SELECT COUNT(*) AS n FROM cards").fetchone()
-        return int(row["n"])
+        return len(self.search_cards())
 
     def playable_count(self) -> int:
-        row = self._conn.execute(
-            "SELECT COUNT(*) AS n FROM cards WHERE type IN ('MINION', 'SPELL', 'WEAPON')"
-        ).fetchone()
-        return int(row["n"])
+        return len(self.search_cards())
+
+    def remove_non_constructed_cards(self) -> int:
+        marks = ",".join("?" for _ in NON_CONSTRUCTED_CARD_SETS)
+        cursor = self._conn.execute(
+            f"DELETE FROM cards WHERE card_set IN ({marks}) OR id LIKE 'BG%'",
+            tuple(NON_CONSTRUCTED_CARD_SETS),
+        )
+        self._conn.commit()
+        return int(cursor.rowcount)
+
+    def remove_non_standard_cards(self) -> int:
+        allowed = (*STANDARD_SETS, "HERO_SKINS")
+        marks = ",".join("?" for _ in allowed)
+        cursor = self._conn.execute(
+            f"DELETE FROM cards WHERE coalesce(card_set, '') NOT IN ({marks})",
+            allowed,
+        )
+        self._conn.commit()
+        return int(cursor.rowcount)
+
+    def remove_cards_missing_from_sync(self, card_ids: list[str]) -> int:
+        """Prune stale prints using a temporary table to avoid SQLite bind limits."""
+        with self._conn:
+            self._conn.execute(
+                "CREATE TEMP TABLE IF NOT EXISTS synced_card_ids (id TEXT PRIMARY KEY)"
+            )
+            self._conn.execute("DELETE FROM synced_card_ids")
+            self._conn.executemany(
+                "INSERT OR IGNORE INTO synced_card_ids (id) VALUES (?)",
+                ((card_id,) for card_id in card_ids),
+            )
+            cursor = self._conn.execute(
+                "DELETE FROM cards WHERE id NOT IN (SELECT id FROM synced_card_ids)"
+            )
+        return int(cursor.rowcount)
+
+    def clear_synced_catalog(self) -> int:
+        """Clear imported card data while preserving decks, settings and match history."""
+        cursor = self._conn.execute("DELETE FROM cards")
+        self._conn.execute("DELETE FROM settings WHERE key IN ('patch_version', 'last_sync')")
+        self._conn.commit()
+        return int(cursor.rowcount)
 
     def get_card(self, card_id: str) -> Card | None:
         row = self._conn.execute("SELECT * FROM cards WHERE id = ?", (card_id,)).fetchone()
@@ -174,23 +227,34 @@ class Database:
         rarities: list[str] | None = None,
         query: str = "",
     ) -> list[Card]:
-        clauses = ["type IN ('MINION', 'SPELL', 'WEAPON')"]
-        params: list[object] = []
+        clauses = [
+            "collectible = 1",
+            "(type IN ('MINION', 'SPELL', 'WEAPON', 'LOCATION') OR (type = 'HERO' AND cost > 0))",
+        ]
+        # Set legality is explicit so old collectible expansions cannot leak
+        # into the Standard deck builder after a sync.
+        rows = [row for row in self._conn.execute(
+            f"SELECT * FROM cards WHERE {' AND '.join(clauses)}"
+        ) if is_standard_set(row["card_set"])]
+        # Keep the newest Standard print per localized card name.
+        newest: dict[str, sqlite3.Row] = {}
+        for row in rows:
+            key = " ".join((row["name"] or "").casefold().split())
+            current = newest.get(key)
+            candidate_rank = STANDARD_SET_RECENCY.get(row["card_set"], -1)
+            current_rank = STANDARD_SET_RECENCY.get(current["card_set"], -1) if current else -1
+            if current is None or candidate_rank > current_rank or (
+                candidate_rank == current_rank and row["id"] > current["id"]
+            ):
+                newest[key] = row
+        cards = [_card_from_row(row) for row in newest.values()]
         if card_class:
-            clauses.append("card_class = ?")
-            params.append(card_class)
+            cards = [card for card in cards if card.card_class == card_class]
         if cost is not None:
-            if cost >= 7:
-                clauses.append("cost >= 7")
-            else:
-                clauses.append("cost = ?")
-                params.append(cost)
+            cards = [card for card in cards if (card.cost >= 7 if cost >= 7 else card.cost == cost)]
         if rarities:
-            marks = ",".join("?" for _ in rarities)
-            clauses.append(f"rarity IN ({marks})")
-            params.extend(rarities)
-        sql = f"SELECT * FROM cards WHERE {' AND '.join(clauses)} ORDER BY cost, name"
-        cards = [_card_from_row(row) for row in self._conn.execute(sql, params)]
+            cards = [card for card in cards if card.rarity in rarities]
+        cards.sort(key=lambda card: (card.cost, card.name.casefold()))
         needle = query.strip().casefold()
         if not needle:
             return cards

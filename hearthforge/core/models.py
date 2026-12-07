@@ -9,54 +9,21 @@ from dataclasses import dataclass, field
 
 _TAG = re.compile(r"<[^>]+>")
 
-# Extensions sorties du format Standard (rotation). Une extension inconnue
-# reste Standard : les nouvelles sorties restent jouables sans mise à jour.
-LEGACY_SETS = frozenset(
-    {
-        "EXPERT1",
-        "LEGACY",
-        "VANILLA",
-        "HOF",
-        "NAXX",
-        "GVG",
-        "BRM",
-        "TGT",
-        "LOE",
-        "OG",
-        "KARA",
-        "GANGS",
-        "UNGORO",
-        "ICECROWN",
-        "LOOTAPALOOZA",
-        "GILNEAS",
-        "BOOMSDAY",
-        "TROLL",
-        "DALARAN",
-        "ULDUM",
-        "DRAGONS",
-        "YEAR_OF_THE_DRAGON",
-        "BLACK_TEMPLE",
-        "DEMON_HUNTER_INITIATE",
-        "SCHOLOMANCE",
-        "DARKMOON_FAIRE",
-        "THE_BARRENS",
-        "STORMWIND",
-        "ALTERAC_VALLEY",
-        "THE_SUNKEN_CITY",
-        "REVENDRETH",
-        "RETURN_OF_THE_LICH_KING",
-        "PATH_OF_ARTHAS",
-        "BATTLE_OF_THE_BANDS",
-        "TITANS",
-        "WILD_WEST",
-        "WHIZBANG",
-        "WHIZBANGS_WORKSHOP",
-        "ISLAND_VACATION",
-        "PERILS_IN_PARADISE",
-        "SPACE",
-        "THE_GREAT_DARK_BEYOND",
-    }
-)
+# The 2026 Standard pool: Core/Event plus expansions from the current and
+# previous Hearthstone years. Keep the set IDs in sync with HearthstoneJSON.
+STANDARD_SETS = frozenset({
+    "CORE", "EVENT",
+    "EMERALD_DREAM", "LOST_CITY", "THE_LOST_CITY", "TIME_TRAVEL",
+    "CATACLYSM", "RESTORATION_OF_AZEROTH", "ESCAPE_FROM_VIOLET_HOLD",
+    "JAILBREAK", "REIGN_OF_THE_BLACK_EMPIRE",
+})
+STANDARD_SET_RECENCY = {
+    set_id: rank for rank, set_id in enumerate((
+        "CORE", "EMERALD_DREAM", "LOST_CITY", "THE_LOST_CITY",
+        "TIME_TRAVEL", "CATACLYSM", "RESTORATION_OF_AZEROTH",
+        "ESCAPE_FROM_VIOLET_HOLD", "JAILBREAK", "REIGN_OF_THE_BLACK_EMPIRE", "EVENT",
+    ))
+}
 
 CLASSES: list[tuple[str, str, str]] = [
     ("MAGE", "Mage", "#3b82f6"),
@@ -122,11 +89,7 @@ def plain_text(value: str | None) -> str:
 
 
 def is_standard_set(card_set: str | None) -> bool:
-    if not card_set:
-        return False
-    if card_set in {"CORE", "EVENT", "BASIC"}:
-        return True
-    return card_set not in LEGACY_SETS
+    return bool(card_set and card_set in STANDARD_SETS)
 
 
 def max_copies(rarity: str, rules: str = "libre") -> int:
