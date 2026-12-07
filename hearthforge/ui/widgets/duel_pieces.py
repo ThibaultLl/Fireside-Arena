@@ -1,10 +1,11 @@
 """Rendu local des pièces du plateau et de leurs illustrations en cache."""
 
 from functools import lru_cache
+from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import QAbstractButton
+from PySide6.QtGui import QColor, QCursor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtWidgets import QApplication, QAbstractButton, QHBoxLayout, QLabel, QWidget
 
 from hearthforge.core.card_effects import CARDS, CLASS_POWERS, POWERS
 from hearthforge.core.database import art_file, card_back_file, hero_art_file
@@ -103,6 +104,19 @@ CROPS = {
     "spell": (.24, .20, .52, .26),
     "hero": (.30, .21, .43, .29),
 }
+HERO_POWER_ART = {
+    hero_class: Path(__file__).parent.parent / "assets" / "hero_powers" / f"{hero_class}.png"
+    for hero_class in (
+        "DEATHKNIGHT", "DEMONHUNTER", "DRUID", "HUNTER", "MAGE", "PALADIN",
+        "PRIEST", "ROGUE", "SHAMAN", "WARLOCK", "WARRIOR",
+    )
+}
+HERO_POWER_PORTRAIT_CROP = (.29, .13, .42, .27)
+HERO_POWER_ART["JAIL_800hp2"] = Path(__file__).parent.parent / "assets" / "hero_powers" / "JAIL_800hp2.png"
+HERO_POWER_CROPS = {
+    # Zee's Might uses its official full-card render; frame only the power art.
+    "JAIL_800hp2": (.30, .16, .40, .25),
+}
 
 
 @lru_cache(maxsize=32)
@@ -158,6 +172,36 @@ def portrait(
     painter: QPainter, rect: QRectF, key: str, border: str, *, oval: bool = False,
     arch: bool = False, width: float = 2,
 ) -> None:
+    power_class = key.removeprefix("hero_power:") if key.startswith("hero_power:") else ""
+    if power_class in HERO_POWER_ART:
+        painter.save()
+        path = QPainterPath()
+        if oval:
+            path.addEllipse(rect)
+        else:
+            path.addRoundedRect(rect, 7, 7)
+        painter.setClipPath(path)
+        painter.fillRect(rect, QColor("#24383b"))
+        art = _load_art(str(HERO_POWER_ART[power_class]))
+        if not art.isNull():
+            x, y, width, height = HERO_POWER_CROPS.get(power_class, HERO_POWER_PORTRAIT_CROP)
+            source = QRectF(x * art.width(), y * art.height(), width * art.width(), height * art.height())
+            ratio = rect.width() / rect.height()
+            if source.width() / source.height() > ratio:
+                crop_width = source.height() * ratio
+                source.adjust((source.width() - crop_width) / 2, 0,
+                              -(source.width() - crop_width) / 2, 0)
+            else:
+                crop_height = source.width() / ratio
+                source.adjust(0, (source.height() - crop_height) / 2,
+                              0, -(source.height() - crop_height) / 2)
+            painter.drawPixmap(rect, art, source)
+        painter.restore()
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QColor(border), width))
+        painter.drawPath(path)
+        return
+
     card_id, category = ART.get(key, (key, "unit"))
     path = QPainterPath()
     if oval:
@@ -531,6 +575,8 @@ class PowerToken(QAbstractButton):
                  damage: int | None = None) -> None:
         super().__init__()
         self.power = CLASS_POWERS.get(crest) or POWERS[crest]
+        power_class = self.power.art if self.power.art in HERO_POWER_ART else ""
+        self.portrait_art = f"hero_power:{power_class}" if power_class else self.power.art
         self.cost = self.power.cost if cost is None else cost
         self.used = used
         self.setFixedSize(84, 88)
@@ -545,13 +591,64 @@ class PowerToken(QAbstractButton):
             detail += "\nUtilisé ce tour."
         elif local and playable and (self.power.targets_unit or self.power.targets):
             detail += "\nGlisse le pouvoir sur une cible surlignée."
-        self.setToolTip(detail_tooltip(self.power.name, category, detail.split("\n", 1)[1]))
+        description = detail_tooltip(self.power.name, category, detail.split("\n", 1)[1])
+        self.setToolTip("" if power_class else description)
         self.setAccessibleName(detail)
+        self._full_art_preview = None
+        if power_class:
+            image = _load_art(str(HERO_POWER_ART[power_class]))
+            if not image.isNull():
+                preview = QWidget(None, Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint)
+                preview.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+                preview.setStyleSheet(
+                    "QWidget { background: #211b1b; border: 2px solid #c49a5b; }"
+                    "QLabel { color: #f4e3bf; border: 0; padding: 6px; }"
+                )
+                layout = QHBoxLayout(preview)
+                layout.setContentsMargins(5, 5, 5, 5)
+                layout.setSpacing(6)
+                image_label = QLabel()
+                if power_class == "JAIL_800hp2":
+                    image_label.setPixmap(image.scaledToHeight(390, Qt.TransformationMode.SmoothTransformation))
+                    info = QLabel(f"{self.power.name}\n{category}\n\n{self.power.description}")
+                    info.setWordWrap(True)
+                    info.setFixedWidth(220)
+                    info.setStyleSheet("QLabel { font-size: 15px; font-weight: 500; }")
+                    layout.addWidget(image_label)
+                    layout.addWidget(info)
+                else:
+                    image_label.setPixmap(image)
+                    layout.addWidget(image_label)
+                preview.adjustSize()
+                self._full_art_preview = preview
         if self.isEnabled():
             self.setCursor(Qt.CursorShape.PointingHandCursor)
             self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         else:
             self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+    def enterEvent(self, event) -> None:
+        super().enterEvent(event)
+        if self._full_art_preview is None:
+            return
+        pos = QCursor.pos()
+        screen = QApplication.screenAt(pos) or QApplication.primaryScreen()
+        geometry = screen.availableGeometry() if screen else None
+        width, height = self._full_art_preview.sizeHint().width(), self._full_art_preview.sizeHint().height()
+        x, y = pos.x() + 18, pos.y() - 24
+        if geometry:
+            if x + width > geometry.right():
+                x = pos.x() - width - 18
+            x = max(geometry.left(), min(x, geometry.right() - width + 1))
+            y = max(geometry.top(), min(y, geometry.bottom() - height + 1))
+        self._full_art_preview.move(x, y)
+        self._full_art_preview.show()
+        self._full_art_preview.raise_()
+
+    def leaveEvent(self, event) -> None:
+        if self._full_art_preview is not None:
+            self._full_art_preview.hide()
+        super().leaveEvent(event)
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
@@ -564,7 +661,7 @@ class PowerToken(QAbstractButton):
             painter.drawEllipse(QRectF(1, 5, 82, 75))
         disc(painter, 42, 43, "", "#403037", rim, 68)
         painter.setOpacity(.49 if self.used else 1)
-        portrait(painter, QRectF(16, 17, 52, 52), self.power.art, rim, oval=True)
+        portrait(painter, QRectF(16, 17, 52, 52), self.portrait_art, rim, oval=True)
         painter.setOpacity(1)
         if not self.power.passive:
             disc(painter, 43, 13, str(self.cost), "#164e72", "#8dd4fb", 25)
