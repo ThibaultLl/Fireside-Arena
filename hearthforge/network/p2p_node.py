@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from contextlib import suppress
 from dataclasses import dataclass
 from collections.abc import Coroutine
@@ -19,6 +20,8 @@ RULES = ("standard",)
 class PlayerProfile:
     name: str
     hero_class: str
+    hero_skin: str = ""
+    card_back: str = ""
 
 
 @dataclass(frozen=True)
@@ -33,7 +36,13 @@ def _profile(message: dict) -> PlayerProfile:
         raise ValueError("Pseudo invalide.")
     if not isinstance(hero_class, str) or not 1 <= len(hero_class) <= 24:
         raise ValueError("Classe invalide.")
-    return PlayerProfile(name.strip(), hero_class)
+    hero_skin = message.get("hero_skin", "")
+    card_back = message.get("card_back", "")
+    if not isinstance(hero_skin, str) or len(hero_skin) > 64 or (hero_skin and not re.fullmatch(r"[A-Za-z0-9_]+", hero_skin)):
+        raise ValueError("Portrait de héros invalide.")
+    if not isinstance(card_back, str) or len(card_back) > 16 or not card_back.isdigit() and card_back:
+        raise ValueError("Dos de carte invalide.")
+    return PlayerProfile(name.strip(), hero_class, hero_skin, card_back)
 
 
 def _offer(message: dict) -> PlayerOffer:
@@ -134,6 +143,7 @@ class PeerNode:
             await _send(writer, {
                 "type": "WELCOME", "version": PROTOCOL_VERSION, "rules": self.rules,
                 "name": self.local.profile.name, "hero_class": self.local.profile.hero_class,
+                "hero_skin": self.local.profile.hero_skin, "card_back": self.local.profile.card_back,
             })
             self.peer = peer.profile
             self.peer_offer = peer
@@ -163,7 +173,8 @@ class PeerNode:
         try:
             await _send(writer, {
                 "type": "HELLO", "version": PROTOCOL_VERSION, "name": local.profile.name,
-                "hero_class": local.profile.hero_class, "deck": list(local.card_ids),
+                "hero_class": local.profile.hero_class, "hero_skin": local.profile.hero_skin,
+                "card_back": local.profile.card_back, "deck": list(local.card_ids),
             })
             welcome = await asyncio.wait_for(_read(reader), HANDSHAKE_TIMEOUT)
             if welcome.get("type") == "ERROR":
@@ -194,14 +205,16 @@ class PeerNode:
         while True:
             message = await _read(reader)
             payload = message.get("payload")
-            if message.get("type") != expected or not isinstance(payload, dict):
+            kind = message.get("type")
+            if kind not in {expected, "REMATCH_PROPOSE", "REMATCH_ACCEPT", "REMATCH_DECLINE"} or not isinstance(payload, dict):
                 raise ValueError("Message inattendu pour ce joueur.")
             if self.on_message is not None:
-                self.on_message(expected, payload)
+                self.on_message(kind, payload)
 
     async def send(self, kind: str, payload: dict) -> None:
         expected = "STATE" if self.server is not None else "ACTION"
-        if kind != expected or self.peer is None or self.writer is None:
+        if kind not in {expected, "REMATCH_PROPOSE", "REMATCH_ACCEPT", "REMATCH_DECLINE"} \
+                or self.peer is None or self.writer is None:
             raise ValueError("Ce message ne peut pas être envoyé dans cette session.")
         await _send(self.writer, {"type": kind, "payload": payload})
 

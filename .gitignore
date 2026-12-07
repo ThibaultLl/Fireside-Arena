@@ -24,6 +24,9 @@ hearthforge/data/cards_art/*
 !hearthforge/data/cards_art/UNG_934t1.png
 !hearthforge/data/cards_art/UNG_028t.png
 !hearthforge/data/cards_art/UNG_067t1.png
+!hearthforge/data/cards_art/CATA_158t.png
+!hearthforge/data/cards_art/CATA_154t.png
+!hearthforge/data/cards_art/CATA_154t1.png
 **/__pycache__/
 *.py[cod]
 .venv/

@@ -41,7 +41,9 @@ class CollectionClassBanner(QWidget):
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHints(
+            QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform
+        )
         color = QColor(CLASS_COLORS.get(self.hero_class, "#c5a36d"))
         title = "Toutes les cartes" if self.hero_class == "ALL" else CLASS_NAMES.get(self.hero_class, self.hero_class)
         font = painter.font()
@@ -110,7 +112,9 @@ class DeckBanner(QWidget):
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHints(
+            QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform
+        )
         rect = QRectF(self.rect()).adjusted(3, 3, -3, -3)
         panel(painter, rect, QColor("#243335"), "#8e7754", 8)
         art = QRectF(rect.right() - 98, rect.top() + 3, 95, rect.height() - 6)
@@ -141,6 +145,7 @@ class ClassPortrait(QPushButton):
     def __init__(self, hero_class: str) -> None:
         super().__init__(CLASS_NAMES[hero_class])
         self.hero_class = hero_class
+        self.art_id = hero_class
         self.setCheckable(True)
         self.setMinimumSize(86, 100)
         self.setMaximumSize(170, 192)
@@ -149,13 +154,19 @@ class ClassPortrait(QPushButton):
     def sizeHint(self) -> QSize:
         return QSize(150, 164)
 
+    def set_art_id(self, art_id: str) -> None:
+        self.art_id = art_id or self.hero_class
+        self.update()
+
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHints(
+            QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform
+        )
         bounds = QRectF(self.rect()).adjusted(3, 3, -3, -3)
         accent = "#f3d09a" if self.isChecked() or self.hasFocus() else CLASS_COLORS[self.hero_class]
         panel(painter, bounds, QColor("#2c2a2a"), accent, 10, 2)
-        portrait(painter, bounds.adjusted(6, 6, -6, -29), self.hero_class, accent, width=1.5)
+        portrait(painter, bounds.adjusted(6, 6, -6, -29), self.art_id, accent, arch=True, width=1.5)
         lettering(painter, QRectF(bounds.left() + 3, bounds.bottom() - 27, bounds.width() - 6, 26),
                   self.text(), 13, "#fff0d6", wrap=True)
 
@@ -177,7 +188,9 @@ class HeroDisplay(QWidget):
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHints(
+            QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform
+        )
         bounds = QRectF(self.rect()).adjusted(3, 3, -3, -3)
         if self.hero_class:
             portrait(painter, bounds, self.hero_class, "#c8ac75", width=2)

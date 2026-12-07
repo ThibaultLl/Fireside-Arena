@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import unicodedata
 from contextlib import suppress
 from datetime import datetime
 from tempfile import NamedTemporaryFile
@@ -14,10 +15,17 @@ from typing import TextIO
 import httpx
 from PySide6.QtCore import QObject, Signal
 
-from hearthforge.core.database import ART_DIR, DATA_DIR, Database, art_file, ensure_dirs
+from hearthforge.core.database import (
+    ART_DIR, DATA_DIR, Database, art_file, card_back_file,
+    ensure_dirs, hero_art_file,
+)
 
 JSON_URL = "https://api.hearthstonejson.com/v1/latest/frFR/cards.collectible.json"
 IMAGE_URL = "https://art.hearthstonejson.com/v1/render/latest/frFR/512x/{card_id}.png"
+HERO_IMAGE_URL = "https://art.hearthstonejson.com/v1/512x/{card_id}.jpg"
+CARD_BACKS_URL = "https://raw.githubusercontent.com/Zero-to-Heroes/hs-reference-data/master/src/card-backs.json"
+CARD_BACK_IMAGE_URL = "https://d15f34w2p8l1cc.cloudfront.net/hearthstone/card-backs/{slug}.png"
+CARD_BACK_WIKI_API = "https://hearthstone.wiki.gg/api.php"
 MAX_PARALLEL_RENDERS = 15
 _PLAYABLE = {"MINION", "SPELL", "WEAPON", "HERO", "LOCATION"}
 
@@ -35,7 +43,7 @@ def format_size(num_bytes: int) -> str:
 def art_storage_bytes() -> int:
     if not ART_DIR.exists():
         return 0
-    return sum(path.stat().st_size for path in ART_DIR.glob("*.png"))
+    return sum(path.stat().st_size for path in ART_DIR.rglob("*.*") if path.is_file())
 
 
 def _row_from_api(raw: dict) -> dict | None:
@@ -158,6 +166,12 @@ class CardSync(QObject):
         self.db.set_setting("last_sync", stamp)
         self.emit_stats()
 
+        # Alternate heroes have portrait renders rather than full card renders.
+        hero_ids = [row["id"] for row in rows if row["type"] == "HERO" and row["card_set"] == "HERO_SKINS"]
+        hero_ids.extend(f"HERO_{index:02d}" for index in range(1, 12))
+        await self._download_hero_portraits(client, journal, hero_ids)
+        await self._download_card_backs(client, journal)
+
         pending = []
         for card_id in dict.fromkeys(row["id"] for row in rows):
             path = art_file(card_id)
@@ -211,6 +225,104 @@ class CardSync(QObject):
                     worker.cancel()
             await asyncio.gather(*workers, return_exceptions=True)
         return unavailable, failed
+
+    async def _download_hero_portraits(self, client: httpx.AsyncClient, journal: TextIO, hero_ids: list[str]) -> None:
+        semaphore = asyncio.Semaphore(MAX_PARALLEL_RENDERS)
+
+        async def fetch(card_id: str) -> None:
+            path = hero_art_file(card_id)
+            if path.is_file() and path.stat().st_size:
+                return
+            url = HERO_IMAGE_URL.format(card_id=card_id)
+            try:
+                async with semaphore:
+                    response = await client.get(url)
+                if response.status_code == 200 and response.content[:3] == b"\xff\xd8\xff":
+                    _save_render(path, response.content)
+                    status = "200"
+                else:
+                    status = str(response.status_code)
+                self._log(journal, status, response.url.path, len(response.content))
+            except httpx.HTTPError as exc:
+                self._log(journal, f"ERR · {type(exc).__name__}", httpx.URL(url).path, 0)
+
+        await asyncio.gather(*(fetch(key) for key in hero_ids))
+
+    async def _download_card_backs(self, client: httpx.AsyncClient, journal: TextIO) -> None:
+        try:
+            response = await client.get(CARD_BACKS_URL)
+            response.raise_for_status()
+            entries = response.json()
+            if not isinstance(entries, list):
+                return
+            if not any(isinstance(item, dict) and item.get("id") == 0 for item in entries):
+                entries.insert(0, {"id": 0, "name": "Classique"})
+            (DATA_DIR / "card-backs.json").write_text(
+                json.dumps(entries, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+        except (httpx.HTTPError, ValueError, OSError):
+            return
+
+        # Keep the wiki lookup and image hosts below their request rate limits.
+        semaphore = asyncio.Semaphore(3)
+
+        async def fetch(entry: dict) -> None:
+            back_id, name = entry.get("id"), entry.get("name")
+            if not isinstance(back_id, int) or not isinstance(name, str):
+                return
+            path = card_back_file(back_id)
+            if path.is_file():
+                try:
+                    with path.open("rb") as cached:
+                        if cached.read(8) == b"\x89PNG\r\n\x1a\n":
+                            return
+                except OSError:
+                    pass
+            ascii_name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().strip()
+            filename = re.sub(r"[^A-Za-z0-9]+", "_", ascii_name).strip("_")
+            filenames = ("Default", "Classic") if back_id == 0 else (filename,)
+            urls = []
+            for attempt in range(3):
+                try:
+                    async with semaphore:
+                        lookup = await client.get(CARD_BACK_WIKI_API, params={
+                            "action": "query", "titles": f"File:CardBack{back_id}.png",
+                            "prop": "imageinfo", "iiprop": "url", "format": "json",
+                        })
+                    if lookup.status_code == 200:
+                        pages = lookup.json().get("query", {}).get("pages", {})
+                        urls.extend(
+                            info.get("url") for page in pages.values()
+                            for info in page.get("imageinfo", []) if isinstance(info.get("url"), str)
+                        )
+                        break
+                    if lookup.status_code not in {429, 500, 502, 503, 504}:
+                        break
+                except (httpx.HTTPError, ValueError, AttributeError):
+                    if attempt == 2:
+                        break
+                await asyncio.sleep(0.5 * (attempt + 1))
+            urls.extend(
+                f"https://wow.zamimg.com/images/hearthstone/backs/original/Card_Back_{alias}.png"
+                for alias in filenames
+            )
+            urls.append(CARD_BACK_IMAGE_URL.format(
+                slug="classic" if back_id == 0 else re.sub(r"[^a-z0-9]+", "-", ascii_name.casefold()).strip("-")
+            ))
+            status, logged_path, size = "404", "", 0
+            for url in urls:
+                try:
+                    async with semaphore:
+                        image = await client.get(url)
+                    status, logged_path, size = str(image.status_code), image.url.path, len(image.content)
+                    if image.status_code == 200 and image.content.startswith(b"\x89PNG\r\n\x1a\n"):
+                        _save_render(path, image.content)
+                        break
+                except (httpx.HTTPError, OSError) as exc:
+                    status, logged_path = f"ERR · {type(exc).__name__}", httpx.URL(url).path
+            self._log(journal, status, logged_path, size)
+
+        await asyncio.gather(*(fetch(entry) for entry in entries))
 
     def _log(self, journal: TextIO, status: str, path: str, size: int) -> None:
         clock = datetime.now().strftime("%H:%M:%S")

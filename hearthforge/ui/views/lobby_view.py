@@ -56,7 +56,6 @@ def _public_ip(value: str) -> str | None:
 class LobbyView(QWidget):
     session_changed = Signal(str, str)
     solo_requested = Signal(object)
-    solo_available = Signal(bool)
 
     def __init__(self, database: Database) -> None:
         super().__init__()
@@ -213,7 +212,6 @@ class LobbyView(QWidget):
         self.solo_button.setEnabled(idle and (self._solo or has_deck))
         self.deck_select.setEnabled(idle and not self._solo)
         available = idle and not self._solo
-        self.solo_available.emit(available and has_deck)
         self.host_button.setEnabled(available and has_deck)
         self.join_button.setEnabled(available and has_deck)
         for widget in (self.scope, self.join_code):
@@ -259,7 +257,9 @@ class LobbyView(QWidget):
         deck = self.db.get_deck(deck_id) if isinstance(deck_id, int) else None
         if deck is None:
             raise ValueError("Choisis un deck enregistré.")
-        return PlayerOffer(PlayerProfile(name[:40], deck.hero_class), tuple(deck.card_ids))
+        skin = self.db.get_setting(f"hero_skin.{deck.hero_class}", "")
+        back = self.db.get_setting("favorite_card_back", "") or "0"
+        return PlayerOffer(PlayerProfile(name[:40], deck.hero_class, skin, back), tuple(deck.card_ids))
 
     def _validate(self, offer: PlayerOffer, rules: str) -> None:
         hero = offer.profile.hero_class

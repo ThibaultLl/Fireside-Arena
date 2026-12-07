@@ -24,7 +24,7 @@ from hearthforge.ui.widgets.battle_view import (
 )
 from hearthforge.ui.widgets.combat_effects import CombatEffects, Sprite
 from hearthforge.ui.widgets.duel_pieces import (
-    GOLD, MUTED, HandCard, PowerToken, UnitToken, card_back, disc, lettering, panel, portrait,
+    GOLD, MUTED, HandCard, LocationToken, PowerToken, UnitToken, card_back, disc, lettering, panel, portrait,
 )
 
 from hearthforge.ui.widgets.table_backdrop import (
@@ -37,7 +37,7 @@ ENEMY_Y, PLAYER_Y = 78, 512
 HERO_PORTRAIT = QRectF(CENTER - 55, 0, 106, 125)
 ENEMY_HERO = HERO_PORTRAIT.translated(0, ENEMY_Y)
 OWN_HERO = HERO_PORTRAIT.translated(0, PLAYER_Y)
-OWN_DECK = QRectF(1007, 414, 51, 65)
+OWN_DECK = QRectF(976, 488, 82, 100)
 TURN_SECONDS = 75
 FUSE_SECONDS = 15
 BOARD_SCALE = STANDARD_HEIGHT / HEIGHT
@@ -53,6 +53,18 @@ def _scene_rect(rect: QRectF) -> QRectF:
 
 def _scene_point(point: QPointF) -> QPointF:
     return QPointF(BOARD_OFFSET_X + point.x() * BOARD_SCALE, point.y() * BOARD_SCALE)
+
+
+def _side_card_back(painter: QPainter, x: float, y: float, width: float, height: float,
+                    back_id: int | str) -> None:
+    """Paint a foreshortened, upright card back like a card standing in its slot."""
+    horizontal_scale = .36
+    painter.save()
+    painter.translate(x, 0)
+    painter.scale(horizontal_scale, 1)
+    painter.translate(-x, 0)
+    card_back(painter, QRectF(x, y, width / horizontal_scale, height), back_id)
+    painter.restore()
 
 
 class BoardSurface(QGraphicsItem):
@@ -73,7 +85,7 @@ class BoardSurface(QGraphicsItem):
 
         viewer = self.state["viewer"]
         own, remote = self.state["players"][viewer], self.state["players"][1 - viewer]
-        self._opponent_hand(painter, remote["hand_count"])
+        self._opponent_hand(painter, remote["hand_count"], remote.get("card_back", ""))
         self._player(painter, remote, ENEMY_Y, opponent=True)
         self._player(painter, own, PLAYER_Y, opponent=False)
         lettering(painter, QRectF(967, 296, 120, 24), f"Tour {self.state['turn']}", 15, MUTED)
@@ -108,13 +120,13 @@ class BoardSurface(QGraphicsItem):
         painter.restore()
 
     @staticmethod
-    def _opponent_hand(painter: QPainter, count: int) -> None:
+    def _opponent_hand(painter: QPainter, count: int, back_id: int | str = "") -> None:
         for index in range(count):
             offset = index - (count - 1) / 2
             painter.save()
             painter.translate(CENTER + offset * 30, -20 + abs(offset) * 3)
             painter.rotate(-offset * 4.5)
-            card_back(painter, QRectF(-31, -13, 62, 86))
+            card_back(painter, QRectF(-31, -13, 62, 86), back_id)
             painter.restore()
         lettering(painter, QRectF(CENTER + 153, 10, 95, 22), f"{count} en main", 13, MUTED)
 
@@ -122,7 +134,7 @@ class BoardSurface(QGraphicsItem):
         border = "#bc6771" if opponent else GOLD
         if self.hero_in_motion is not opponent:
             portrait(painter, HERO_PORTRAIT.translated(0, y),
-                     player.get("hero_card") or player["crest"], border, arch=True, width=3)
+                     player.get("hero_card") or player.get("hero_skin") or player["crest"], border, arch=True, width=3)
         lettering(painter, QRectF(CENTER - 56, y + 108, 112, 20), player["name"], 13, serif=True)
         disc(painter, CENTER + 48, y + 99, str(player["resolve"]), "#812f42", "#ec9a9d", 34)
 
@@ -143,13 +155,16 @@ class BoardSurface(QGraphicsItem):
             if player.get("durability"):
                 disc(painter, weapon.right() - 19, weapon.center().y(), str(player["durability"]), "#842b3c", "#e79a96", 26)
 
-        deck_y = 229 if opponent else 414
-        deck = QRectF(1007, deck_y, 51, 65) if opponent else OWN_DECK
-        for offset in (5, 2, 0):
-            card_back(painter, deck.translated(offset, -offset))
-        plaque = QRectF(1013, deck_y + 20, 39, 27)
+        deck_x = 976
+        deck_y = 145 if opponent else 488
+        back_id = player.get("card_back", "")
+        if player["remaining"]:
+            for offset in (22, 11, 0):
+                _side_card_back(painter, deck_x + offset, deck_y - offset * .06,
+                                28, 100, back_id)
+        plaque = QRectF(deck_x + 53, deck_y + 37, 43, 26)
         panel(painter, plaque, QColor("#18242b"), "#866645", 8)
-        lettering(painter, plaque, str(player["remaining"]), 19, GOLD, serif=True)
+        lettering(painter, plaque, str(player["remaining"]), 17, GOLD, serif=True)
         crystal_count = min(self.state.get("mana_cap", TURN_ENERGY),
                             max(player.get("max_mana", 0), player["energy"]))
         mana = f"{player['energy']}/{player.get('max_mana', 0)}"
@@ -182,6 +197,9 @@ class BoardView(QWidget):
     leave = Signal()
     restart = Signal()
     return_home = Signal()
+    abandon = Signal()
+    rematch_requested = Signal()
+    rematch_response = Signal(bool)
 
     def __init__(self, stylesheet: str) -> None:
         super().__init__()
@@ -194,6 +212,7 @@ class BoardView(QWidget):
         self.turn_timer.timeout.connect(self._tick_turn)
         self.state: dict | None = None
         self.pending = False
+        self.abandoned = False
         self.pieces = []
         self.card_buttons: list[HandCard] = []
         self.unit_buttons: dict[int, UnitToken] = {}
@@ -208,6 +227,12 @@ class BoardView(QWidget):
         self.notice.setTextFormat(Qt.TextFormat.PlainText)
         self.notice.setObjectName("duelNotice")
         self.notice.hide()
+        self.abandon_button = QPushButton("Abandonner la partie", self)
+        self.abandon_button.setObjectName("duelAbandon")
+        self.abandon_button.setStyleSheet(self.style)
+        self.abandon_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.abandon_button.clicked.connect(self.abandon.emit)
+        self.abandon_button.hide()
         self.result_overlay = QFrame(self)
         self.result_overlay.setObjectName("duelResultOverlay")
         result_layout = QVBoxLayout(self.result_overlay)
@@ -217,6 +242,16 @@ class BoardView(QWidget):
         self.result_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.result_title.setStyleSheet("font: bold 28px Georgia; color: #ffe0a2;")
         result_layout.addWidget(self.result_title)
+        self.rematch_button = QPushButton("Proposer une revanche", self.result_overlay)
+        self.rematch_button.setStyleSheet(self.style)
+        self.rematch_button.clicked.connect(self.rematch_requested.emit)
+        self.rematch_button.hide()
+        result_layout.addWidget(self.rematch_button)
+        self.decline_button = QPushButton("Refuser la revanche", self.result_overlay)
+        self.decline_button.setStyleSheet(self.style)
+        self.decline_button.clicked.connect(lambda: self.rematch_response.emit(False))
+        self.decline_button.hide()
+        result_layout.addWidget(self.decline_button)
         self.restart_button = QPushButton("Rejouer · choisir un deck", self.result_overlay)
         self.restart_button.setStyleSheet(self.style)
         self.restart_button.clicked.connect(self.restart.emit)
@@ -231,6 +266,7 @@ class BoardView(QWidget):
         )
         self.result_overlay.setFixedWidth(390)
         self.result_overlay.hide()
+        self.abandoned = False
         self.leave_shortcut = QShortcut(Qt.Key.Key_Escape, self)
         self.leave_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.leave_shortcut.activated.connect(self.leave.emit)
@@ -258,11 +294,11 @@ class BoardView(QWidget):
         self.end = QPushButton("Fin du tour")
         self.end.setStyleSheet(self.style)
         self.end.setObjectName("endTurn")
-        self.end.setFixedSize(170, 48)
+        self.end.setFixedSize(108, 40)
         self.end.clicked.connect(self._confirm_turn)
         self.end_proxy = self.scene.addWidget(self.end)
         self.end_proxy.setParentItem(self.layer)
-        self.end_proxy.setPos(881, 325)
+        self.end_proxy.setPos(902, 326)
         self.end_proxy.setZValue(5)
         self.end_proxy.hide()
         self.view = BattleView(self.scene)
@@ -273,7 +309,15 @@ class BoardView(QWidget):
 
     def reset(self, message: str = "En attente de l’état du duel…") -> None:
         self.state = None
+        self.abandoned = False
+        self.abandon_button.hide()
         self.result_overlay.hide()
+        self.rematch_button.clicked.disconnect()
+        self.rematch_button.clicked.connect(self.rematch_requested.emit)
+        self.rematch_button.hide()
+        self.decline_button.hide()
+        self.restart_button.show()
+        self.home_button.setText("Quitter la session · Accueil")
         self.surface.state = None
         self.pending = False
         self.notice.setText(message)
@@ -305,6 +349,8 @@ class BoardView(QWidget):
             self._clear_fuse()
         self.notice.setText(error or self._turn_text())
         self._render()
+        self.abandon_button.setVisible(state.get("winner") is None and not self.abandoned)
+        self._position_abandon_button()
         if state.get("winner") is not None:
             self.turn_timer.stop()
             self._clear_fuse()
@@ -318,7 +364,7 @@ class BoardView(QWidget):
             self._position_result_overlay()
             self.result_overlay.show()
             self.result_overlay.raise_()
-        else:
+        elif not self.abandoned:
             self.result_overlay.hide()
         if cue is not None:
             self._play_combat(*cue)
@@ -407,7 +453,78 @@ class BoardView(QWidget):
         )
 
     def _active(self) -> bool:
-        return self._local_turn() and not self.pending and not self.state.get("choosing")
+        return self._local_turn() and not self.abandoned and not self.pending and not self.state.get("choosing")
+
+    def show_abandon_screen(self, *, human_opponent: bool) -> None:
+        if self.state is None:
+            return
+        self.abandoned = True
+        self.abandon_button.hide()
+        self.turn_timer.stop()
+        self._clear_fuse()
+        self.end_proxy.hide()
+        self.result_title.setText("Partie abandonnée")
+        self.rematch_button.setText("Proposer une revanche" if human_opponent else "Relancer contre l’IA")
+        self.rematch_button.clicked.disconnect()
+        self.rematch_button.clicked.connect(
+            self.rematch_requested.emit if human_opponent else self.restart.emit
+        )
+        self.rematch_button.show()
+        self.decline_button.hide()
+        self.restart_button.hide()
+        self.home_button.show()
+        self.home_button.setText("Revenir à l’accueil")
+        self.result_overlay.adjustSize()
+        self._position_result_overlay()
+        self.result_overlay.show()
+        self.result_overlay.raise_()
+
+    def show_rematch_offer(self) -> None:
+        self.abandoned = True
+        self.abandon_button.hide()
+        self.turn_timer.stop()
+        self._clear_fuse()
+        self.end_proxy.hide()
+        self.result_title.setText("L’adversaire propose une revanche")
+        self.rematch_button.setText("Accepter la revanche")
+        self.rematch_button.clicked.disconnect()
+        self.rematch_button.clicked.connect(lambda: self.rematch_response.emit(True))
+        self.rematch_button.show()
+        self.decline_button.show()
+        self.restart_button.hide()
+        self.home_button.setText("Revenir à l’accueil")
+        self.result_overlay.adjustSize()
+        self._position_result_overlay()
+        self.result_overlay.show()
+        self.result_overlay.raise_()
+
+    def show_rematch_declined(self) -> None:
+        self.result_title.setText("La revanche a été refusée")
+        self.rematch_button.setText("Proposer une revanche")
+        self.rematch_button.clicked.disconnect()
+        self.rematch_button.clicked.connect(self.rematch_requested.emit)
+        self.rematch_button.show()
+        self.decline_button.hide()
+        self.rematch_button.setEnabled(True)
+        self.restart_button.hide()
+        self.home_button.setText("Revenir à l’accueil")
+        self.home_button.clicked.disconnect()
+        self.home_button.clicked.connect(self.return_home.emit)
+        self.result_overlay.adjustSize()
+        self._position_result_overlay()
+        self.result_overlay.show()
+        self.result_overlay.raise_()
+
+    def show_local_rematch_declined(self) -> None:
+        self.result_title.setText("Tu as refusé la revanche")
+        self.rematch_button.hide()
+        self.decline_button.hide()
+        self.restart_button.hide()
+        self.home_button.setText("Revenir à l’accueil")
+        self.result_overlay.adjustSize()
+        self._position_result_overlay()
+        self.result_overlay.show()
+        self.result_overlay.raise_()
 
     def _turn_text(self) -> str:
         state = self.state
@@ -561,6 +678,7 @@ class BoardView(QWidget):
                 allowed = allowed and len(active_secrets) < 5 and all(
                     self.cards[key].spell.kind != card.spell.kind for key in active_secrets
                 )
+            button.setProperty("playableInHand", allowed and not choosing)
             deck_action = ((card.tradeable and own["remaining"])
                            or (card.preparable and card.prepared_turn is None and costs[index] > 1))
             trade = bool(deck_action and self.view.zones.get(TRADE_TARGET))
@@ -794,12 +912,13 @@ class BoardView(QWidget):
                 self.opponent_units[index] = proxy
         for index, location in enumerate(locations):
             card = self.cards[location["card"]]
-            button = QPushButton(f"{card.name}\n{location['durability']} DUR")
-            button.setFixedSize(96, 90)
-            button.setToolTip(card.description if location["ready"] else f"{card.description}\nRecharge en cours.")
-            button.setEnabled(friendly and self._active() and location["ready"])
+            ready = friendly and self._active() and location["ready"]
+            button = LocationToken(location["card"], location["durability"], ready, self.cards)
             proxy = self._place(button, CENTER - 48 + (len(units) + index - center) * 106, y, 2)
             proxy.setToolTip(button.toolTip())
+            art_path = art_file(card.art_id or location["card"])
+            if art_path.is_file():
+                proxy.setData(PREVIEW_ART, str(art_path))
             if card.spell.targets:
                 proxy.setData(DRAG_SOURCE, ["location_target", index])
             else:
@@ -884,6 +1003,14 @@ class BoardView(QWidget):
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._position_result_overlay()
+        self._position_abandon_button()
+
+    def _position_abandon_button(self) -> None:
+        if hasattr(self, "abandon_button"):
+            self.abandon_button.adjustSize()
+            self.abandon_button.setFixedSize(max(126, self.abandon_button.sizeHint().width()), 34)
+            self.abandon_button.move(self.width() - self.abandon_button.width() - 18, 14)
+            self.abandon_button.raise_()
 
     def _position_result_overlay(self) -> None:
         if hasattr(self, "result_overlay"):

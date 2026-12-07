@@ -4,18 +4,20 @@ from __future__ import annotations
 
 import base64
 import binascii
+import json
+import re
 from collections import Counter, defaultdict
 from functools import lru_cache
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QCursor, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QShortcut
+from PySide6.QtGui import QColor, QCursor, QIcon, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QButtonGroup, QComboBox, QFrame, QGridLayout, QHBoxLayout,
+    QApplication, QButtonGroup, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout,
     QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
-    QPushButton, QScrollArea, QStackedWidget, QTabBar, QVBoxLayout, QWidget,
+    QPushButton, QScrollArea, QStackedWidget, QTabBar, QToolButton, QVBoxLayout, QWidget,
 )
 
-from hearthforge.core.database import Database, art_file
+from hearthforge.core.database import DATA_DIR, Database, art_file, card_back_file
 from hearthforge.core.card_effects import CLASS_POWERS
 from hearthforge.core.models import (
     CLASSES, CLASS_NAMES, MAX_DECK, RARITIES, RARITY_NAMES, Card, Deck,
@@ -37,8 +39,11 @@ CLASS_TAB_ORDER = (
     "DEATHKNIGHT", "DEMONHUNTER", "DRUID", "HUNTER", "MAGE", "PALADIN",
     "PRIEST", "ROGUE", "SHAMAN", "WARLOCK", "WARRIOR", "NEUTRAL",
 )
-
-
+BASE_HERO_IDS = {
+    "WARRIOR": "HERO_01", "SHAMAN": "HERO_02", "ROGUE": "HERO_03", "PALADIN": "HERO_04",
+    "HUNTER": "HERO_05", "DRUID": "HERO_06", "WARLOCK": "HERO_07", "MAGE": "HERO_08",
+    "PRIEST": "HERO_09", "DEMONHUNTER": "HERO_10", "DEATHKNIGHT": "HERO_11",
+}
 @lru_cache(maxsize=16384)
 def _card_has_art(card_id: str) -> bool:
     return art_file(card_id).is_file()
@@ -134,7 +139,6 @@ class DeckbuilderView(QWidget):
             self.tabs.setTabData(index, key)
             self.tabs.setTabToolTip(index, name)
         self.tabs.setCurrentIndex(CLASS_TAB_ORDER.index("NEUTRAL"))
-        library.addWidget(self.tabs)
 
         self.filters = QGridLayout()
         self.search = QLineEdit()
@@ -205,7 +209,25 @@ class DeckbuilderView(QWidget):
         self.collection_pages = QStackedWidget()
         self.collection_pages.addWidget(self.library)
         self.collection_pages.addWidget(self._build_class_picker())
-        root.addWidget(self.collection_pages, 1)
+        self.collection_pages.addWidget(self._build_hero_skins_page())
+        self.collection_pages.addWidget(self._build_hero_class_page())
+        self.collection_pages.addWidget(self._build_card_backs_page())
+        center = QWidget()
+        center_layout = QVBoxLayout(center)
+        center_layout.setContentsMargins(0, 0, 0, 0)
+        nav = QHBoxLayout()
+        nav.addWidget(self.tabs, 1)
+        self.hero_skins_tab = QPushButton("Héros")
+        self.card_backs_tab = QPushButton("Dos de cartes")
+        for button in (self.hero_skins_tab, self.card_backs_tab):
+            button.setCheckable(True)
+            button.setMinimumHeight(44)
+            nav.addWidget(button)
+        self.hero_skins_tab.clicked.connect(lambda: self._show_cosmetic_page(2))
+        self.card_backs_tab.clicked.connect(lambda: self._show_cosmetic_page(4))
+        center_layout.addLayout(nav)
+        center_layout.addWidget(self.collection_pages, 1)
+        root.addWidget(center, 1)
         self.library.installEventFilter(self)
         self.scroll.viewport().installEventFilter(self)
         root.addWidget(self._build_panel())
@@ -386,6 +408,254 @@ class DeckbuilderView(QWidget):
         layout.addLayout(grid, 1)
         return picker
 
+    def _build_hero_skins_page(self) -> QFrame:
+        page = AlbumFrame()
+        page.setObjectName("collectionHeroSkins")
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(20, 18, 20, 18)
+        title = QLabel("Héros par classe")
+        title.setObjectName("heading")
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(title)
+        self.hero_classes_grid = QGridLayout()
+        self.hero_classes_grid.setSpacing(14)
+        self.hero_classes_grid.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        classes = [key for key, _, _ in CLASSES if key != "NEUTRAL"]
+        rows = (classes[:4], classes[4:7], classes[7:])
+        self.hero_class_tiles: dict[str, ClassPortrait] = {}
+        for row, keys in enumerate(rows):
+            for index, key in enumerate(keys):
+                tile = ClassPortrait(key)
+                tile.setFixedSize(150, 190)
+                tile.clicked.connect(lambda _checked=False, selected=key: self._open_skin_class(selected))
+                self.hero_class_tiles[key] = tile
+                self.hero_classes_grid.addWidget(tile, row, (4 - len(keys)) + index * 2, 1, 2)
+        layout.addLayout(self.hero_classes_grid, 1)
+        return page
+
+    def _build_hero_class_page(self) -> QFrame:
+        page = AlbumFrame()
+        page.setObjectName("collectionHeroClass")
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(20, 18, 20, 18)
+        self.skin_class_title = QLabel()
+        self.skin_class_title.setObjectName("heading")
+        self.skin_class_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self.skin_class_title)
+        actions = QHBoxLayout()
+        self.skin_class_back = QPushButton("‹ Classes")
+        self.skin_class_back.clicked.connect(lambda: self._show_cosmetic_page(2))
+        actions.addWidget(self.skin_class_back, 0, Qt.AlignmentFlag.AlignLeft)
+        actions.addStretch(1)
+        layout.addLayout(actions)
+        self.skin_grid_host = QWidget()
+        self.skin_grid = QGridLayout(self.skin_grid_host)
+        self.skin_grid.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
+        self.skin_grid.setSpacing(12)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(self.skin_grid_host)
+        layout.addWidget(scroll, 1)
+        self.skin_class_selected = "MAGE"
+        self.skin_buttons = QButtonGroup(self)
+        self.skin_buttons.setExclusive(True)
+        return page
+
+    def _build_card_backs_page(self) -> QFrame:
+        page = AlbumFrame()
+        page.setObjectName("collectionCardBacks")
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(20, 18, 20, 18)
+        title = QLabel("Dos de cartes")
+        title.setObjectName("heading")
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(title)
+        self.card_backs_grid_host = QWidget()
+        self.card_backs_grid = QGridLayout(self.card_backs_grid_host)
+        self.card_backs_grid.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        self.card_backs_grid.setSpacing(12)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(self.card_backs_grid_host)
+        self.card_backs_scroll = scroll
+        layout.addWidget(scroll, 1)
+        self._refresh_card_backs()
+        return page
+
+    def _show_cosmetic_page(self, index: int) -> None:
+        self.collection_pages.setCurrentIndex(index)
+        self.hero_skins_tab.setChecked(index == 2)
+        self.card_backs_tab.setChecked(index == 4)
+        if index == 2:
+            self._refresh_hero_overview()
+        elif index == 4:
+            self._refresh_card_backs()
+
+    def _refresh_hero_overview(self) -> None:
+        for hero_class, tile in self.hero_class_tiles.items():
+            skin = self.db.get_setting(f"hero_skin.{hero_class}", "")
+            card = self.db.get_card(skin) if skin else None
+            picked = card.name if card else ("Héros de base" if skin else "Héros par défaut")
+            tile.set_art_id(skin or hero_class)
+            tile.setText(f"{CLASS_NAMES[hero_class]}\n{picked}")
+            tile.setToolTip(f"{CLASS_NAMES[hero_class]} · {picked}")
+
+    def _open_skin_class(self, hero_class: str) -> None:
+        self.skin_class_selected = hero_class
+        self.skin_class_title.setText(f"Héros · {CLASS_NAMES[hero_class]}")
+        self.collection_pages.setCurrentIndex(3)
+        self.hero_skins_tab.setChecked(True)
+        self.card_backs_tab.setChecked(False)
+        self._refresh_hero_skins()
+
+    def _refresh_hero_skins(self, *_args) -> None:
+        while self.skin_grid.count():
+            item = self.skin_grid.takeAt(0)
+            if item.widget():
+                self.skin_buttons.removeButton(item.widget())
+                item.widget().deleteLater()
+        hero_class = self.skin_class_selected
+        rows = [card for card in self.db.all_cards().values()
+                if card.type == "HERO" and card.card_class == hero_class and card.card_set == "HERO_SKINS"]
+        selected = self.db.get_setting(f"hero_skin.{hero_class}", "")
+        ids = list(dict.fromkeys(card.id for card in sorted(rows, key=lambda card: card.name.casefold())))
+        # Always expose the class's base portrait, even when it is not tagged as a skin.
+        base_id = BASE_HERO_IDS.get(hero_class, "")
+        if base_id not in ids:
+            ids.insert(0, base_id)
+        if selected and selected not in ids:
+            selected = ""
+        ids = [base_id, *( [selected] if selected and selected != base_id else [] ),
+               *(card_id for card_id in ids if card_id not in {base_id, selected})]
+        for position, card_id in enumerate(ids):
+            button = ClassPortrait(hero_class)
+            button.setFixedSize(150, 190)
+            button.set_art_id(card_id)
+            button.setChecked(card_id == selected or (not selected and card_id == base_id))
+            card = self.db.get_card(card_id)
+            button.setText(card.name if card else "Héros de base")
+            button.setToolTip(button.text())
+            self.skin_buttons.addButton(button)
+            button.clicked.connect(lambda _checked=False, key=hero_class, value=card_id:
+                                   self._choose_hero_skin(key, value))
+            self.skin_grid.addWidget(button, position // 6, position % 6)
+
+    def _choose_hero_skin(self, hero_class: str, card_id: str) -> None:
+        self.db.set_setting(f"hero_skin.{hero_class}", card_id)
+        self._refresh_hero_overview()
+        self._refresh_hero_skins()
+
+    def _refresh_card_backs(self) -> None:
+        while self.card_backs_grid.count():
+            item = self.card_backs_grid.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        try:
+            entries = json.loads((DATA_DIR / "card-backs.json").read_text(encoding="utf-8"))
+            if not isinstance(entries, list):
+                entries = []
+        except (OSError, ValueError):
+            entries = []
+        # The classic back is the built-in default if the API cache is not present yet.
+        if not any(item.get("id") == 0 for item in entries if isinstance(item, dict)):
+            entries.insert(0, {"id": 0, "name": "Classique"})
+        selected = self.db.get_setting("card_back", "0") or "0"
+        # A card back without a downloaded image cannot be selected or shown;
+        # omit it from the gallery instead of spending space on an empty tile.
+        valid = [
+            item for item in entries
+            if isinstance(item, dict)
+            and isinstance(item.get("id"), int)
+            and card_back_file(item["id"]).is_file()
+            and card_back_file(item["id"]).stat().st_size > 8
+        ]
+        if not any(str(item["id"]) == selected for item in valid):
+            selected = "0"
+            self.db.set_setting("card_back", selected)
+        favorite_id = self.db.get_setting("favorite_card_back", "")
+        favorite_entry = next((item for item in valid if str(item["id"]) == favorite_id), None)
+        if favorite_id and favorite_entry is None:
+            self.db.set_setting("favorite_card_back", "")
+        available_width = self.card_backs_scroll.viewport().width() or self.width()
+        columns = max(3, min(7, (available_width - 64) // 184))
+        ordered = ([favorite_entry] if favorite_entry else [])
+        ordered.extend(item for item in sorted(valid, key=lambda item: int(item["id"]), reverse=True)
+                       if str(item["id"]) != favorite_id)
+        for position, entry in enumerate(ordered):
+            back_id = entry["id"]
+            name = "Classique" if back_id == 0 else str(entry.get("name") or f"Dos {back_id}")
+            is_favorite = str(back_id) == favorite_id
+            button = QToolButton()
+            button.setText("Favori" if is_favorite else name)
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+            button.setProperty("activeCardBack", str(back_id) == selected)
+            button.setFixedSize(174, 238)
+            button.setIconSize(QSize(144, 190))
+            button.setToolTip(f"{name}{' · Favori' if is_favorite else ''}\n{entry.get('text', '')}")
+            button.setIcon(QIcon(QPixmap(str(card_back_file(back_id)))))
+            button.clicked.connect(lambda _checked=False, value=entry: self._open_card_back_detail(value))
+            self.card_backs_grid.addWidget(button, position // columns, position % columns)
+
+    def _open_card_back_detail(self, entry: dict) -> None:
+        back_id = int(entry["id"])
+        name = "Classique" if back_id == 0 else str(entry.get("name") or f"Dos {back_id}")
+        favorite = self.db.get_setting("favorite_card_back", "") == str(back_id)
+        dialog = QDialog(self)
+        dialog.setObjectName("cardBackDetail")
+        dialog.setWindowTitle(name)
+        dialog.setFixedSize(460, 700)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(22, 18, 22, 18)
+        layout.setSpacing(12)
+
+        title = QLabel(name)
+        title.setObjectName("cardBackDetailTitle")
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(title)
+
+        image = QLabel()
+        image.setObjectName("cardBackDetailImage")
+        image.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        image.setMinimumHeight(390)
+        pixmap = QPixmap(str(card_back_file(back_id)))
+        image.setPixmap(pixmap.scaled(
+            QSize(270, 380), Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        ))
+        layout.addWidget(image, 1)
+
+        description = QLabel(str(entry.get("text") or ""))
+        description.setObjectName("cardBackDetailDescription")
+        description.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        description.setWordWrap(True)
+        description.setMaximumHeight(76)
+        layout.addWidget(description)
+
+        favorite_button = QPushButton(
+            "Dos de carte favori ✓" if favorite else "Dos de carte favori"
+        )
+        favorite_button.setObjectName("cardBackFavorite")
+        favorite_button.setMinimumHeight(44)
+        favorite_button.setEnabled(not favorite)
+
+        def set_favorite() -> None:
+            self._set_favorite_card_back(back_id)
+            dialog.accept()
+
+        favorite_button.clicked.connect(set_favorite)
+        layout.addWidget(favorite_button)
+        close_button = QPushButton("Fermer")
+        close_button.clicked.connect(dialog.reject)
+        layout.addWidget(close_button)
+        dialog.exec()
+
+    def _set_favorite_card_back(self, back_id: int) -> None:
+        value = str(back_id)
+        self.db.set_setting("favorite_card_back", value)
+        # This is the setting sent to the opponent and read by solo matches.
+        self.db.set_setting("card_back", value)
+        self._refresh_card_backs()
+
     def reload_collection(self) -> None:
         _card_has_art.cache_clear()
         self._refresh_saved()
@@ -412,15 +682,23 @@ class DeckbuilderView(QWidget):
                 else available.id if available else variants[0].id
             )
         self._set_class_tabs_restricted(None)
+        self._refresh_hero_skins()
+        self._refresh_card_backs()
         self.show_all_classes = True
         self.apply_filters()
         self._update_deck()
 
     def _collection_tab_changed(self, _index: int) -> None:
+        self.collection_pages.setCurrentIndex(0)
+        self.hero_skins_tab.setChecked(False)
+        self.card_backs_tab.setChecked(False)
         self.show_all_classes = False
         self.apply_filters()
 
     def _collection_tab_clicked(self, _index: int) -> None:
+        self.collection_pages.setCurrentIndex(0)
+        self.hero_skins_tab.setChecked(False)
+        self.card_backs_tab.setChecked(False)
         self.show_all_classes = False
         self.apply_filters()
 
@@ -804,6 +1082,9 @@ class DeckbuilderView(QWidget):
     def show_collection_overview(self) -> None:
         """Leave a class-deck view and restore the complete collection browser."""
         self._set_class_tabs_restricted(None)
+        self.collection_pages.setCurrentIndex(0)
+        self.hero_skins_tab.setChecked(False)
+        self.card_backs_tab.setChecked(False)
         self.show_all_classes = True
         self.apply_filters()
 
@@ -830,6 +1111,8 @@ class DeckbuilderView(QWidget):
         if not self.confirm_discard():
             return
         self.pending_hero = None
+        self.hero_skins_tab.setChecked(False)
+        self.card_backs_tab.setChecked(False)
         self.class_buttons.setExclusive(False)
         for button in self.class_buttons.buttons():
             button.setChecked(False)

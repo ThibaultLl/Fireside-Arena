@@ -12,6 +12,8 @@ from hearthforge.core.models import Card, Deck, loads_list
 PACKAGE_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = PACKAGE_ROOT / "data"
 ART_DIR = DATA_DIR / "cards_art"
+HERO_ART_DIR = ART_DIR / "heroes"
+CARD_BACK_DIR = ART_DIR / "card_backs"
 DB_PATH = DATA_DIR / "hearthforge.db"
 
 _SCHEMA = """
@@ -67,8 +69,18 @@ def art_file(card_id: str) -> Path:
     return original if original.is_file() else direct
 
 
+def hero_art_file(card_id: str) -> Path:
+    return HERO_ART_DIR / f"{card_id}.jpg"
+
+
+def card_back_file(card_back_id: int | str) -> Path:
+    return CARD_BACK_DIR / f"{card_back_id}.png"
+
+
 def ensure_dirs() -> None:
     ART_DIR.mkdir(parents=True, exist_ok=True)
+    HERO_ART_DIR.mkdir(parents=True, exist_ok=True)
+    CARD_BACK_DIR.mkdir(parents=True, exist_ok=True)
 
 
 class Database:

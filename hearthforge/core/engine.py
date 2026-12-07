@@ -6661,6 +6661,8 @@ class DuelEngine:
                 {
                     "name": player.name, "resolve": player.resolve, "energy": player.energy,
                     "crest": player.crest, "hero_card": player.hero_card, "power_used": player.power_used, "ward": player.ward,
+                    "hero_skin": getattr(player, "hero_skin", ""),
+                    "card_back": getattr(player, "card_back", ""),
                     "passive_powers": list(player.passive_powers)
                     if self._power_key(player) not in {"BT_429p", "JAIL_EVENT_101hp", "UNG_934t2"} else [],
                     "power_key": self._power_key(player),

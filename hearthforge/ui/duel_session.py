@@ -225,6 +225,45 @@ class DuelSession:
         self.catalog = {}
         node.on_message = self._receive
         board.action.connect(self._intent)
+        board.abandon.connect(self._abandon)
+        board.rematch_response.connect(self._answer_rematch)
+
+    def _abandon(self) -> None:
+        self.board.show_abandon_screen(human_opponent=self.connected and not self.solo)
+
+    def propose_rematch(self) -> None:
+        if self.solo:
+            self.board.restart.emit()
+        elif self.connected:
+            self.board.rematch_button.setEnabled(False)
+            self.board.result_title.setText("Proposition de revanche envoyée…")
+            self._track(self._send("REMATCH_PROPOSE", {}))
+
+    def _answer_rematch(self, accepted: bool) -> None:
+        if not self.connected:
+            return
+        if accepted:
+            if self.node.server is not None:
+                self._track(self._host_accept_rematch())
+            else:
+                self.board.reset("Nouvelle partie en préparation…")
+                self._track(self._send("REMATCH_ACCEPT", {}))
+        else:
+            self.board.show_local_rematch_declined()
+            self._track(self._send("REMATCH_DECLINE", {}))
+
+    async def _host_accept_rematch(self) -> None:
+        await self._send("REMATCH_ACCEPT", {})
+        self._restart_network()
+
+    def _restart_network(self) -> None:
+        if self.node.server is None or self.node.local is None or self.node.peer_offer is None:
+            return
+        self.recorded = False
+        self.board.reset("Nouvelle revanche…")
+        self.engine = self._create_network_engine(self.node.local, self.node.peer_offer)
+        self.board.cards = self.engine.cards
+        self._publish()
 
     def update_status(self, phase: str, detail: str) -> None:
         self._reset()
@@ -259,11 +298,15 @@ class DuelSession:
                         cards[key] = catalog_card(self.catalog[key])
                     if key in cards and key not in bucket:
                         bucket.append(key)
-        return DuelEngine(
+        engine = DuelEngine(
             [(offer.profile.name, offer.card_ids) for offer in offers],
             crests=tuple(offer.profile.hero_class for offer in offers), cards=cards,
             hearthstone=True, summon_pools={group: tuple(keys) for group, keys in pools.items()},
         )
+        for player, offer in zip(engine.players, offers):
+            player.hero_skin = offer.profile.hero_skin
+            player.card_back = offer.profile.card_back or "0"
+        return engine
 
     def start_solo(self, deck_id: int | str) -> None:
         deck = self.db.get_deck(deck_id) if isinstance(deck_id, int) else None
@@ -310,6 +353,10 @@ class DuelSession:
             ("IA", tuple(ai_deck.card_ids)),
         ], crests=(deck.hero_class, ai_deck.hero_class), cards=cards, hearthstone=True,
             summon_pools=summon_pools)
+        self.engine.players[0].hero_skin = self.db.get_setting(f"hero_skin.{deck.hero_class}", "")
+        self.engine.players[0].card_back = self.db.get_setting("favorite_card_back", "") or "0"
+        self.engine.players[1].hero_skin = self.db.get_setting(f"hero_skin.{ai_deck.hero_class}", "")
+        self.engine.players[1].card_back = "0"
         self.board.cards = self.engine.cards
         engine = self.engine
         opening = engine.visible_to(1)["players"][1]["hand"]
@@ -360,6 +407,18 @@ class DuelSession:
     def _receive(self, kind: str, payload: dict) -> None:
         if not self.connected:
             return
+        if kind == "REMATCH_PROPOSE":
+            self.board.show_rematch_offer()
+            return
+        if kind == "REMATCH_ACCEPT":
+            if self.node.server is not None:
+                self._restart_network()
+            else:
+                self.board.reset("Nouvelle revanche…")
+            return
+        if kind == "REMATCH_DECLINE":
+            self.board.show_rematch_declined()
+            return
         if kind == "ACTION" and self.engine is not None:
             self._apply(1, payload)
         elif kind == "STATE" and self.engine is None:
@@ -372,7 +431,9 @@ class DuelSession:
             if not _valid_state(state, self.board.cards):
                 self.board.show_error("L’hôte a envoyé un état de duel invalide.")
                 return
-            if self.board.state is not None and state["revision"] < self.board.state["revision"]:
+            restarting = (state.get("winner") is None and state.get("revision") == 0
+                          and self.board.state is not None and self.board.state.get("winner") is not None)
+            if self.board.state is not None and state["revision"] < self.board.state["revision"] and not restarting:
                 return
             error = payload.get("error")
             self._show(state, error[:240] if isinstance(error, str) else "")

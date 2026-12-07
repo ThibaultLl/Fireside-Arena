@@ -2,12 +2,12 @@
 
 from functools import lru_cache
 
-from PySide6.QtCore import QEvent, QRectF, Qt
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QAbstractButton
 
 from hearthforge.core.card_effects import CARDS, CLASS_POWERS, POWERS
-from hearthforge.core.database import art_file
+from hearthforge.core.database import art_file, card_back_file, hero_art_file
 from hearthforge.ui.widgets.card_details import detail_tooltip
 from hearthforge.ui.widgets.card_widget import trim_card_art
 
@@ -96,6 +96,8 @@ ART = {
     "duel_galvadon": ("UNG_952", "unit"),
     "duel_crystal_core": ("UNG_067t1", "spell"),
 }
+for _hero_id in (f"HERO_{index:02d}" for index in range(1, 12)):
+    ART[_hero_id] = (_hero_id, "hero")
 CROPS = {
     "unit": (.26, .12, .48, .34),
     "spell": (.24, .20, .52, .26),
@@ -110,6 +112,9 @@ def _load_art(path: str) -> QPixmap:
 
 def _art_path(card_id: str) -> str:
     """Resolve direct art and Core reprints whose original render is cached."""
+    hero = hero_art_file(card_id)
+    if hero.is_file():
+        return str(hero)
     direct = art_file(card_id)
     if direct.is_file():
         return str(direct)
@@ -176,6 +181,24 @@ def portrait(
     art_id = card_id if art_file(card_id).is_file() else ART.get(card_id, (card_id, "unit"))[0]
     art = _load_art(_art_path(art_id))
     if not art.isNull():
+        if hero_art_file(art_id).is_file():
+            source = QRectF(0, 0, art.width(), art.height())
+            target_ratio = rect.width() / rect.height()
+            source_ratio = source.width() / source.height()
+            if source_ratio > target_ratio:
+                crop_width = source.height() * target_ratio
+                source.adjust((source.width() - crop_width) / 2, 0,
+                              -(source.width() - crop_width) / 2, 0)
+            else:
+                crop_height = source.width() / target_ratio
+                source.adjust(0, (source.height() - crop_height) / 2,
+                              0, -(source.height() - crop_height) / 2)
+            painter.drawPixmap(rect, art, source)
+            painter.restore()
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor(border), width))
+            painter.drawPath(path)
+            return
         x, y, w, h = CROPS[category]
         source = QRectF(x * art.width(), y * art.height(), w * art.width(), h * art.height())
         # Preserve the source aspect ratio when filling oval or wide frames.
@@ -201,7 +224,24 @@ def portrait(
     painter.drawPath(path)
 
 
-def card_back(painter: QPainter, rect: QRectF) -> None:
+def card_back(painter: QPainter, rect: QRectF, back_id: int | str = "") -> None:
+    requested = str(back_id)
+    candidates = [requested] if requested.isdigit() else []
+    if "0" not in candidates:
+        candidates.append("0")
+    for candidate in candidates:
+        image = _load_art(str(card_back_file(candidate)))
+        if not image.isNull():
+            path = QPainterPath()
+            path.addRoundedRect(rect, 8, 8)
+            painter.save()
+            painter.setClipPath(path)
+            painter.drawPixmap(rect, image, QRectF(0, 0, image.width(), image.height()))
+            painter.restore()
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor("#b7884d"), 1.6))
+            painter.drawPath(path)
+            return
     gradient = QLinearGradient(rect.topLeft(), rect.bottomRight())
     gradient.setColorAt(0, QColor("#243741"))
     gradient.setColorAt(.55, QColor("#141e29"))
@@ -223,6 +263,8 @@ class HandCard(QAbstractButton):
         super().__init__()
         self.card_id = card_id
         self.card = card = cards[card_id]
+        source_card = cards.get(card.art_id) if card.art_id else None
+        self.base_cost = source_card.cost if source_card is not None else card.cost
         self.cost = card.cost if cost is None else cost
         self.resource = resource or ("health" if card.pays_health else "mana")
         kind = {"weapon": f"Arme · {card.attack} ATQ / {card.health} DUR", "coin": "Sort",
@@ -275,9 +317,16 @@ class HandCard(QAbstractButton):
             card_rect = QRectF(0, 0, self.width(), self.height())
             painter.drawPixmap(card_rect, self.art, self.art.rect())
             painter.setOpacity(1)
+            self._draw_reduced_cost(painter)
             if self.isChecked():
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.setPen(QPen(QColor("#ffd66f"), 4))
+                painter.drawRoundedRect(card_rect.adjusted(2, 2, -2, -2), 13, 13)
+            if self.property("playableInHand"):
+                glow = QColor("#79d9ff")
+                glow.setAlpha(175)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.setPen(QPen(glow, 1.8))
                 painter.drawRoundedRect(card_rect.adjusted(2, 2, -2, -2), 13, 13)
             return
         frame = QRectF(3, 5, 120, 147)
@@ -294,22 +343,12 @@ class HandCard(QAbstractButton):
         if description not in {"Serviteur", "Unité", "Arme"}:
             excerpt = description if len(description) <= 38 else description[:35].rsplit(" ", 1)[0] + "…"
             lettering(painter, QRectF(13, 103, 100, 23), excerpt, 9, MUTED, wrap=True)
-        discounted = self.resource == "mana" and self.cost < card.cost
+        discounted = self.resource == "mana" and self.cost < self.base_cost
         rim = "#c9f3ff" if discounted else "#85d0f9"
         color, rim = {"health": ("#742838", "#f2a0a9"), "corpses": ("#47432c", "#e7d489")}.get(
             self.resource, ("#3b9fce" if discounted else "#164e72", rim),
         )
-        if discounted:
-            painter.setBrush(QColor(119, 220, 255, 75))
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.drawEllipse(QRectF(1, 2, 35, 35))
-            cost_rect = QRectF(4.5, 5.5, 27, 27)
-            painter.setBrush(QColor(color))
-            painter.setPen(QPen(QColor(rim), 1.8))
-            painter.drawEllipse(cost_rect)
-            lettering(painter, cost_rect, str(self.cost), 16, "#e8faff", serif=True)
-        else:
-            disc(painter, 18, 19, str(self.cost), color, rim, 27)
+        disc(painter, 18, 19, str(self.cost), color, rim, 27)
         if card.temporary:
             panel(painter, QRectF(40, 13, 74, 16), QColor("#703653"), "#e7a9c5", 4)
             lettering(painter, QRectF(40, 13, 74, 16), "Temporaire", 9, "#fff0f8")
@@ -321,6 +360,29 @@ class HandCard(QAbstractButton):
         if self.isChecked():
             panel(painter, QRectF(12, 47, 102, 27), QColor("#542b29"), accent, 5)
             lettering(painter, QRectF(12, 47, 102, 27), "Remplacer", 12)
+        if self.property("playableInHand"):
+            glow = QColor("#79d9ff")
+            glow.setAlpha(175)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(glow, 1.8))
+            painter.drawRoundedRect(frame.adjusted(1.5, 1.5, -1.5, -1.5), 10, 10)
+
+    def _draw_reduced_cost(self, painter: QPainter) -> None:
+        """Cover the printed mana gem with the current discounted hand cost."""
+        if self.resource != "mana" or self.cost >= self.base_cost:
+            return
+        # Hand art is scaled to this 114x156 widget. Hearthstone's printed gem
+        # sits in the upper-left corner; the cyan plate fully masks its value.
+        center = QPointF(16, 17)
+        glow = QColor(119, 220, 255, 105)
+        painter.setBrush(glow)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawEllipse(QRectF(center.x() - 15, center.y() - 15, 30, 30))
+        badge = QRectF(center.x() - 11.5, center.y() - 11.5, 23, 23)
+        painter.setBrush(QColor("#238dc6"))
+        painter.setPen(QPen(QColor("#d6f7ff"), 1.6))
+        painter.drawEllipse(badge)
+        lettering(painter, badge, str(self.cost), 15, "#f1fcff", serif=True)
 
 
 class UnitToken(QAbstractButton):
@@ -428,6 +490,38 @@ class UnitToken(QAbstractButton):
             panel(painter, caption.adjusted(8, 3, -8, -3), QColor("#285b53"), "#85c1ad", 6)
         lettering(painter, caption, "Attaquer" if self.playable else text, 12,
                   CREAM if self.playable else "#492e28", wrap=True)
+
+
+class LocationToken(QAbstractButton):
+    """Compact art-first token for locations on the battlefield."""
+
+    def __init__(self, card_id: str, durability: int, ready: bool, cards=CARDS) -> None:
+        super().__init__()
+        self.card_id = card_id
+        self.card = cards[card_id]
+        self.durability = durability
+        self.ready = ready
+        self.setFixedSize(96, 112)
+        self.setAccessibleName(f"{self.card.name}, {durability} durabilité")
+        self.setToolTip(detail_tooltip(
+            self.card.name, f"Lieu · {durability} DUR",
+            self.card.description if ready else f"{self.card.description}\nRecharge en cours.",
+        ))
+        self.setEnabled(ready)
+        self.setCursor(Qt.CursorShape.PointingHandCursor if ready else Qt.CursorShape.ArrowCursor)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+        frame = QRectF(3, 3, 90, 83)
+        border = "#8fe0bc" if self.ready else "#806c55"
+        panel(painter, frame, QColor("#2b292a"), border, 9, 2)
+        art_id = self.card.art_id or self.card_id
+        portrait(painter, QRectF(8, 8, 80, 72), art_id, border, width=1.6)
+        disc(painter, 81, 76, str(self.durability), "#715024", GOLD, 23)
+        caption = QRectF(1, 86, 94, 25)
+        lettering(painter, caption, self.card.name, 10, "#492e28", wrap=True)
 
 class PowerToken(QAbstractButton):
     def __init__(self, crest: str, used: bool, playable: bool, local: bool, *, cost: int | None = None,

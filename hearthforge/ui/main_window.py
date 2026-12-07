@@ -2,8 +2,8 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QIcon, QKeySequence, QShortcut
+from PySide6.QtCore import Qt, QRect
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QFrame,
     QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
@@ -15,7 +15,6 @@ from hearthforge.core.catalog_duel import UnsupportedDeck
 from hearthforge.core.database import Database
 from hearthforge.ui.duel_session import DuelSession
 from hearthforge.ui.views.board_view import BoardView
-from hearthforge.ui.views.collection_board import CollectionBoard
 from hearthforge.ui.views.deckbuilder_view import DeckbuilderView
 from hearthforge.ui.views.lobby_view import LobbyView
 from hearthforge.ui.views.sync_view import SyncView
@@ -25,7 +24,30 @@ PAGE_PLAY = 1
 PAGE_COLLECTION = 2
 PAGE_DUEL = 3
 PAGE_SYNC = 4
-PAGE_CATALOG = 5
+
+
+class HomeHub(QWidget):
+    def __init__(self) -> None:
+        super().__init__()
+        self.background = QPixmap(str(Path(__file__).with_name("assets") / "tavern-home.jpg"))
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if self.background.isNull():
+            return
+        width, height = self.width(), self.height()
+        scaled = self.background.size().scaled(
+            self.size(), Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+        )
+        source = QRect(
+            (scaled.width() - width) // 2,
+            (scaled.height() - height) // 2,
+            width,
+            height,
+        )
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        painter.drawPixmap(QRect(0, 0, width, height), self.background, source)
 
 
 class MainWindow(QMainWindow):
@@ -48,11 +70,9 @@ class MainWindow(QMainWindow):
         self.lobby.session_changed.connect(self._session_changed)
         self.lobby.solo_requested.connect(self._show_solo)
         self.session_page = BoardView(stylesheet)
-        self.card_board = CollectionBoard(database)
-        self.card_board.solo_requested.connect(lambda _unused: self.lobby.request_solo_selected())
-        self.lobby.solo_available.connect(self.card_board.set_solo_available)
         self.peer_phase = "offline"
         self.session_page.leave.connect(self._leave_board)
+        self.session_page.rematch_requested.connect(self._request_rematch)
         self.session_page.restart.connect(lambda: self._finish_duel_to(PAGE_PLAY))
         self.session_page.return_home.connect(lambda: self._finish_duel_to(PAGE_HOME))
         self.duel = DuelSession(database, self.lobby.node, self.session_page)
@@ -66,7 +86,6 @@ class MainWindow(QMainWindow):
             PAGE_COLLECTION: self._page_shell("Collection", self.deckbuilder),
             PAGE_DUEL: self._page_shell("Duel", self.session_page, self._leave_board),
             PAGE_SYNC: self._page_shell("Synchronisation", self.sync_view),
-            PAGE_CATALOG: self._page_shell("Plateau libre", self.card_board),
         }
         for page in self.page_shells.values():
             self.pages.addWidget(page)
@@ -79,7 +98,7 @@ class MainWindow(QMainWindow):
             self.showFullScreen()
 
     def _home_page(self) -> QWidget:
-        home = QWidget()
+        home = HomeHub()
         home.setObjectName("homeHub")
         layout = QVBoxLayout(home)
         layout.setContentsMargins(28, 24, 28, 22)
@@ -96,6 +115,7 @@ class MainWindow(QMainWindow):
         branding = QHBoxLayout()
         branding.setSpacing(14)
         logo = QLabel()
+        logo.setObjectName("homeLogo")
         logo.setAccessibleName("Logo Fireside Arena")
         logo.setFixedSize(70, 70)
         logo.setPixmap(QIcon(str(Path(__file__).with_name("assets") / "fireside-arena.ico"))
@@ -115,13 +135,17 @@ class MainWindow(QMainWindow):
         subtitle = QLabel("Entre dans l’auberge et choisis ta prochaine aventure")
         subtitle.setObjectName("homeSubtitle")
         subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        subtitle_shadow = QGraphicsDropShadowEffect(subtitle)
+        subtitle_shadow.setBlurRadius(10)
+        subtitle_shadow.setOffset(0, 1)
+        subtitle_shadow.setColor(QColor("#120a06"))
+        subtitle.setGraphicsEffect(subtitle_shadow)
         menu_layout.addWidget(subtitle)
         menu_layout.addSpacing(8)
 
         actions = (
             ("Jouer", "Solo contre l’IA · héberger · rejoindre", PAGE_PLAY),
             ("Collection", "Construire tes decks et parcourir tes cartes", PAGE_COLLECTION),
-            ("Plateau libre", "Essayer des cartes sur le plateau", PAGE_CATALOG),
             ("Synchronisation", "Mettre à jour le catalogue de cartes", PAGE_SYNC),
         )
         for label, detail, page in actions:
@@ -190,9 +214,6 @@ class MainWindow(QMainWindow):
             self.deckbuilder.show_collection_overview()
         self.current_page = index
         self.pages.setCurrentWidget(self.page_shells[index])
-        if index == PAGE_CATALOG:
-            self.card_board.reload_collection()
-            return
         if index == PAGE_PLAY:
             self.lobby.refresh()
         if index == PAGE_COLLECTION:
@@ -220,7 +241,6 @@ class MainWindow(QMainWindow):
                 return
             except ValueError as exc:
                 self.lobby.status.setText(str(exc))
-                self.card_board.show_solo_error(str(exc))
                 return
             self.lobby.set_solo_active(True)
             self.network.setText("Solo · Contre l’IA")
@@ -234,6 +254,19 @@ class MainWindow(QMainWindow):
         self.lobby.set_solo_active(False)
         self.network.setText("P2P · Hors ligne")
         self._show_page(PAGE_PLAY)
+
+    def _request_rematch(self) -> None:
+        if self.duel.solo:
+            self.duel.propose_rematch()
+            return
+        confirmation = QMessageBox.question(
+            self, "Proposer une revanche",
+            "Envoyer une proposition de revanche à l’adversaire ?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if confirmation == QMessageBox.StandardButton.Yes:
+            self.duel.propose_rematch()
 
     def _finish_duel_to(self, page: int) -> None:
         if self.duel.solo:
@@ -257,9 +290,6 @@ class MainWindow(QMainWindow):
     def _refresh_collection(self) -> None:
         if self.current_page == PAGE_COLLECTION:
             self.deckbuilder.reload_collection()
-        elif self.current_page == PAGE_CATALOG:
-            self.card_board.reload_collection()
-
     def _settings(self) -> None:
         dialog = QDialog(self)
         dialog.setWindowTitle("Paramètres")
